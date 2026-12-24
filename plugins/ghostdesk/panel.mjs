@@ -14,13 +14,16 @@ async function evaluate(call, expression, userGesture = false) {
 		throw Error("Iris extension refused the panel request");
 	return r.result.value;
 }
-export async function openPanel(file, send, page, selected) {
+export function irisBase(file) {
 	const id = readFileSync(
 		join(dirname(file), "../Resources/extension-id"),
 		"utf8",
 	).trim();
 	if (!/^[a-p]{32}$/.test(id)) throw Error("Invalid bundled extension ID");
-	const base = "chrome-extension://" + id + "/",
+	return "chrome-extension://" + id + "/";
+}
+export async function openPanel(file, send, page, selected) {
+	const base = irisBase(file),
 		url = base + "panel.html";
 	const targets = async () => (await send("Target.getTargets")).targetInfos;
 	const panels = async () => (await targets()).filter((t) => t.url === url);

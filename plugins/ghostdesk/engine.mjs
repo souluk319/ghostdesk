@@ -460,7 +460,7 @@ export async function execute(op, args) {
 			"key",
 			"iris_read",
 			"iris_click",
-			"iris_panel",
+			"iris_panel", "iris_workspace", "compose", "select_option", "list_options",
 		].includes(op)
 	)
 		throw Error("Start iris or chrome first");
