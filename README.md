@@ -1,0 +1,102 @@
+# GhostDesk
+
+Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 12 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
+
+**Experimental macOS preview · MIT · [한국어 안내](README.ko.md)**
+
+GhostDesk runs in your login session. It targets a specific process or Electron page and never falls back to moving the system pointer. A native app may still activate itself or briefly open a window on your main display. Use disposable test data. A virtual display provides no security boundary.
+
+## Requirements
+
+- One active display, unlocked Mac, Node.js 22.13+ on PATH, Xcode Command Line Tools. No npm install.
+- Tested on Apple Silicon with macOS 26.7.4 and Node 24.10. Use a host with Accessibility and Screen Recording permissions. Run `doctor` before launching a target. GhostDesk does not grant or prompt for those permissions.
+- The helper compiles locally on the first doctor or start call. Private macOS APIs including CGVirtualDisplay and CGEventSetWindowLocation can change. Windows and Linux are unsupported.
+
+## Install
+
+### Codex CLI
+
+```sh
+codex plugin marketplace add souluk319/ghostdesk --ref main
+codex plugin add ghostdesk@ghostdesk-tools
+codex mcp list
+```
+
+Restart Codex. The launcher uses the versioned marketplace cache under the default ~/.codex. If your host strips a custom CODEX_HOME or uses a different cache, use the direct MCP option below.
+
+### Claude Code
+
+```sh
+claude plugin marketplace add souluk319/ghostdesk
+claude plugin install ghostdesk@ghostdesk-tools
+claude mcp list
+```
+
+Restart Claude Code in a project you trust. Check /mcp. An untrusted folder can prevent stdio server startup.
+
+### Direct MCP option
+
+For clients without marketplace support, clone the repository and configure this stdio entry with the actual absolute path. Use only one installation method per host.
+
+```json
+{"mcpServers":{"ghostdesk":{"command":"node","args":["/absolute/path/ghostdesk/plugins/ghostdesk/server.mjs"]}}}
+```
+
+## First test
+
+Close TextEdit yourself if it is open. In a new session ask:
+
+> Use GhostDesk. Run doctor, start textedit and capture the window. Drag across the first line with command=true. Show me the selected text in a new snapshot and check selectionLengths. Always stop afterward. Never take over my real pointer.
+
+On our test Mac dragging from (11, 40) to (143, 40) selected 17 characters. Use your screenshot to choose coordinates. Font settings can change this result.
+
+## Targets
+
+| Target | How it works | Limitations |
+| --- | --- | --- |
+| textedit | Opens a generated text document in the system TextEdit app and targets the new window. | Refuses an existing TextEdit session. Command-drag works for background selection. |
+| native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Test single-window apps only. Apps can ignore input, activate or restore windows. |
+| productfilm | Launches /Applications/ProductFilm.app with a temporary profile, mock keychain, background mode and a loopback debugging port. | Requires a build supporting these flags and the editor layout tested here. Scratch changes are discarded. |
+
+Only textedit and productfilm work without configuration. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
+
+```json
+{
+  "nativeApp": "/System/Applications/Calculator.app",
+  "fixtures": "/absolute/path/to/disposable-test-media"
+}
+```
+
+For Calculator try press on “7” and “8”, then snapshot. For ProductFilm put a short demo.mp4 and jade.png in the dedicated fixtures folder. Drop demo.mp4 on the empty preview. Add a text layer, click its text field, type and drag the layer. Switch it to Image and use choose on Upload image. Check the preview after each action.
+
+## Tools
+
+| Tool | Input |
+| --- | --- |
+| doctor, status, snapshot, stop | No arguments. Snapshot returns window dimensions and a PNG. |
+| start | target = textedit, native or productfilm |
+| press | label of one native button |
+| click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. The top 32 points are excluded. |
+| type, scroll | ProductFilm text, or x, y and delta (positive down) |
+| drop, choose | ProductFilm x, y and file basename. choose intercepts an HTML file request. |
+
+**Check the result.** A delivery acknowledgement cannot prove a visible change. Native Open/Save dialogs, general keyboard simulation, simultaneous users and multiple virtual displays are outside this preview.
+
+## Safety and cleanup
+
+- One session at a time. GhostDesk checks the display, window, process and foreground before actions. These checks can race changes by the OS. Stop if a window moves or the user takes over.
+- Always call stop. It requests a native app quit or terminates the scratch ProductFilm child, then drops the display. If the window changed, a native app may stay open. Inspect any warning. A forced process kill can leave temporary files or an app running.
+- Screenshots and tool results go to the calling AI client. Never use private documents or credentials. ProductFilm has a local debugging socket for the duration of its session. Use a trusted machine.
+- Media tools accept a direct filename under the configured directory or GHOSTDESK_FIXTURES. Keep only disposable media there. Never use an entire home directory.
+- No cloud service, global event posting or bundled binaries are required. The controlled app and AI host have their own network behavior.
+
+## Development
+
+```sh
+node tests/smoke.mjs                       # protocol and rejection checks
+node tests/smoke.mjs textedit              # real GUI
+node tests/smoke.mjs native                # configure Calculator first
+GHOSTDESK_FIXTURES=/path/to/media node tests/smoke.mjs productfilm
+```
+
+Set GHOSTDESK_FULL=1 for the ProductFilm layout-specific sequence and GHOSTDESK_SHOTS to an existing private folder to inspect PNGs. The full test expects demo.mp4 and jade.png, a 1256×738 window and the English UI. Review images as well as assertions. See [verification notes](tests/README.md).

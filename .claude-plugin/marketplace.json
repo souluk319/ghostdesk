@@ -1,0 +1,1 @@
+{"name":"ghostdesk-tools","description":"GhostDesk for macOS app testing","owner":{"name":"souluk319"},"plugins":[{"name":"ghostdesk","source":"./plugins/ghostdesk","description":"Test macOS apps on a temporary display."}]}

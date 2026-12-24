@@ -1,0 +1,1 @@
+{"name":"ghostdesk-tools","interface":{"displayName":"GhostDesk"},"plugins":[{"name":"ghostdesk","source":{"source":"local","path":"./plugins/ghostdesk"},"policy":{"installation":"AVAILABLE","authentication":"ON_INSTALL"},"category":"Developer Tools"}]}

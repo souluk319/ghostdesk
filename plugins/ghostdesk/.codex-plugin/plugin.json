@@ -1,0 +1,14 @@
+{
+  "name": "ghostdesk",
+  "version": "0.1.0",
+  "description": "Test macOS apps on a temporary display with targeted input.",
+  "author": {
+    "name": "souluk319"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./codex.mcp.json",
+  "interface": {
+    "displayName": "GhostDesk",
+    "shortDescription": "Test macOS apps on a temporary display with targeted input."
+  }
+}
