@@ -1,4 +1,5 @@
-import { browser, browsers } from "./browser.mjs";
+import { linkedIris } from "./session.mjs";
+import { browser, browsers, executable } from "./browser.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import {
 	mkdtempSync,
@@ -106,8 +107,11 @@ async function retry(fn) {
 }
 async function start(target) {
 	if (session || webSession) throw Error("Stop the previous session first");
-	if (target === "iris" || target === "chrome") {
-		webSession = browser(target);
+	if (target === "iris" || target === "chrome" || target === "iris_session") {
+		webSession =
+			target === "iris_session"
+				? linkedIris(executable("iris"), config)
+				: browser(target);
 		try {
 			return await webSession.start();
 		} catch (e) {
@@ -447,7 +451,18 @@ export async function execute(op, args) {
 	if (op === "start") return start(args.target);
 	if (op === "stop") return stop();
 	if (webSession) return webSession.execute(op, args);
-	if (["navigate", "new_tab", "tabs", "select_tab", "key"].includes(op))
+	if (
+		[
+			"navigate",
+			"new_tab",
+			"tabs",
+			"select_tab",
+			"key",
+			"iris_read",
+			"iris_click",
+			"iris_panel",
+		].includes(op)
+	)
 		throw Error("Start iris or chrome first");
 	const state = info();
 	if (op === "status") return state;

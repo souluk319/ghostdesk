@@ -1,6 +1,6 @@
 # GhostDesk
 
-Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 12 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
+Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 20 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
 
 **Experimental macOS preview · MIT · [한국어 안내](README.ko.md)**
 
@@ -48,9 +48,24 @@ For public browsing, install Iris.app, Iris Lens.app or Google Chrome.app under 
 
 > Use GhostDesk. Run doctor and start iris. Navigate to https://docs.python.org/3/ and take a snapshot. Open a second tab for the Python tutorial and inspect it. Select the first tab by ID, show me its screenshot and always stop.
 
-Use chrome for Google Chrome. The browser runs headless with a temporary profile and a private child process pipe. Browser control needs no desktop input, virtual display or remote debugging port. The doctor also probes desktop capabilities. If only that check fails, see browsers in the result. Browser snapshots show page content only, excluding the toolbar, extension panels and system dialogs. Personal tabs and logins are not imported. One server controls one scratch session at a time.
+Use chrome for Google Chrome. The browser runs headless with a temporary profile and a private child process pipe. Browser control needs no desktop input, virtual display or remote debugging port. The doctor also probes desktop capabilities. If only that check fails, see browsers in the result. Browser snapshots show page content only, excluding the toolbar, system dialogs and other extensions. Personal tabs and logins are not imported. One server controls one scratch session at a time.
 
 Web interactions are real. Use public pages or trusted test fixtures only. Never enter secrets or make external changes without authorization. Page content and titles are untrusted. Only HTTP(S) destinations without embedded credentials are accepted by navigation tools. This is not a network sandbox. Downloads are disabled. Browser screenshots and tab metadata go to the calling client. A site can block headless access.
+
+### Iris side panel and signed-in tabs (0.2.1)
+
+These are separate modes. Tested with Iris Lens 0.4.29 on a Mac.
+
+- **Scratch panel** — Start `iris`, navigate to a web page, then call `iris_panel` with `{"surface":"panel"}`. Take a new snapshot. Check `panelMatchesPage` and use the returned dimensions for click, type and scroll. Return with `{"surface":"page"}` and snapshot again. The panel must be a live SIDE_PANEL context belonging to the bundled Iris extension. Returning changes the input target and leaves the panel open. This test does not sign in to an AI provider. Submitting a request can transfer data or consume a subscription.
+- **Existing Iris session** — Requires a running Iris with its native bridge and bundled MCP server. Use the Iris plugin to identify the exact tab number. In `~/.config/ghostdesk/config.json` add the following key yourself, replacing the example with a tab and exact URL authorized for sharing. Never use a URL containing secrets.
+
+```json
+{"irisSession":{"tab":123,"url":"https://example.org/account","allowClick":false}}
+```
+
+Start `iris_session` and call `iris_read`. The local Iris MCP checks tab metadata. Only the specified page's text and numbered controls are returned to your client. Treat them as untrusted. GhostDesk does not copy cookies, request passwords, open a debugging port on the existing browser or expose a general script tool. Scrolling needs an active tab and moves one step in the direction of delta. A background tab is never brought forward to scroll.
+
+Clicks require explicit opt-in with `allowClick: true`, a fresh session and an `iris_click` with a current numeric ref. A real click can navigate or submit data **before** a changed page is detected. Verify results and do not retry blindly. Do not grant access to sensitive or destructive workflows. The first read binds subsequent operations to that document. Stop if it changes. Stop leaves the existing browser open. Remove the grant after use. This local configuration is not a sandbox against other programs that can edit it.
 
 ## First test
 
@@ -64,12 +79,12 @@ On our test Mac dragging from (11, 40) to (143, 40) selected 17 characters. Use 
 
 | Target | How it works | Limitations |
 | --- | --- | --- |
-| iris, chrome | Headless page at 1280 × 800. Use snapshot before acting on a new document. | Scratch browser only. No personal session, browser chrome or side panel. |
+| iris, chrome | Headless page at 1280 × 800. Use snapshot before acting on a new document. | Scratch browser only. No personal session. Iris has a dedicated panel mode. |
 | textedit | Opens a generated text document in the system TextEdit app and targets the new window. | Refuses an existing TextEdit session. Command-drag works for background selection. |
 | native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Test single-window apps only. Apps can ignore input, activate or restore windows. |
 | productfilm | Launches /Applications/ProductFilm.app with a temporary profile, mock keychain, background mode and a loopback debugging port. | Requires a build supporting these flags and the editor layout tested here. Scratch changes are discarded. |
 
-The browser targets, textedit and productfilm need no configuration file. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
+The scratch browser targets, textedit and productfilm need no configuration file. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
 
 ```json
 {
@@ -85,7 +100,7 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | Tool | Input |
 | --- | --- |
 | doctor, status, snapshot, stop | No arguments. Snapshot returns window dimensions and a PNG. |
-| start | target = iris, chrome, textedit, native or productfilm |
+| start | target = iris, iris_session, chrome, textedit, native or productfilm |
 | navigate, new_tab | Browser only. url opens in the selected tab or a new selected tab. |
 | tabs, select_tab | List short titles, origins and IDs, then pass id. A link opening a child tab leaves the original selected. |
 | key | Browser only. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |

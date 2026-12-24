@@ -20,3 +20,9 @@ Run `node tests/browser.mjs iris` or `node tests/browser.mjs chrome` on a Mac wi
 The stdio test opens two pages with the same title and origin. It checks exactly one Korean submission per tab, a third page opened by a link, scrolling, return to the previous tab, rejection of unknown IDs and input without a fresh snapshot after navigation, and clean shutdown. The fixture uses disposable data. No Playwright installation or user account is needed.
 
 On the test Mac, Iris (Chromium 160) and Chrome 159 completed this sequence. A separate foreground observer sampled 800 times with no change to the foreground application or pointer position. This was a stationary test. It does not measure typing concurrently or test browser toolbar and side panel controls.
+
+## Iris 0.2.1 integration
+
+The Iris browser test also switches to a verified SIDE_PANEL context, checks the selected tab, rejects stale coordinates, types Korean into the question field and returns to the page. Inspect the panel screenshots. It does not submit a question to a provider.
+
+Run `node tests/iris-session.mjs` with Iris Lens installed. This creates a separate browser owner and a local HTTP site with a disposable session cookie. A second process reuses the signed-in document through the installed Iris MCP. The test checks absent grants, address mismatch, reference gating, inactive tab handling, click, scroll, same-URL reload rejection and browser survival. No personal account is used.

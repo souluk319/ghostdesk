@@ -1,3 +1,4 @@
+import { openPanel } from "./panel.mjs";
 // A fresh headless browser per server session. The debugging pipe is inherited
 // by this child alone. Never discover a port or attach to an existing browser.
 import { spawn } from "node:child_process";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { StringDecoder } from "node:string_decoder";
 
-function executable(target) {
+export function executable(target) {
 	if (process.platform !== "darwin") return;
 	const names = target === "iris" ? ["Iris", "Iris Lens"] : ["Google Chrome"];
 	for (const base of [join(homedir(), "Applications"), "/Applications"]) {
@@ -117,7 +118,7 @@ export function browser(target) {
 		},
 	);
 	const send = pipe(child);
-	let selected, version, closing;
+	let selected, version, closing, panel;
 	const tabs = new Map();
 	async function list() {
 		const { targetInfos } = await send("Target.getTargets");
@@ -126,15 +127,22 @@ export function browser(target) {
 		for (const id of tabs.keys())
 			if (!pages.some((t) => t.targetId === id)) tabs.delete(id);
 		for (const t of pages)
-			if (tabs.has(t.openerId) && !tabs.has(t.targetId))
+			if (
+				t.type === "page" &&
+				!t.url.startsWith("chrome-extension:") &&
+				tabs.has(t.openerId) &&
+				!tabs.has(t.targetId)
+			)
 				tabs.set(t.targetId, {});
 		for (const t of pages)
 			if (tabs.has(t.targetId)) tabs.get(t.targetId).info = t;
 		return {
 			target,
 			version,
-			width,
-			height,
+			surface: panel ? "panel" : "page",
+			...(panel ? { panelMatchesPage: panel.matched } : {}),
+			width: panel?.width ?? width,
+			height: panel?.height ?? height,
 			tabs: Array.from(tabs, ([id, { info }]) => {
 				let origin = "about:blank";
 				if (info.url !== "about:blank") {
@@ -157,6 +165,8 @@ export function browser(target) {
 		await list();
 		const tab = tabs.get(id);
 		if (!tab) throw Error("Unknown or closed tab. List tabs and select one.");
+		await panel?.detach();
+		panel = undefined;
 		if (!tab.session) {
 			const { sessionId } = await send("Target.attachToTarget", {
 				targetId: id,
@@ -202,8 +212,39 @@ export function browser(target) {
 			await create();
 		}
 		const state = await list(),
-			tab = tabs.get(selected);
-		if (!tab) throw Error("Selected tab closed. Select a tab explicitly.");
+			page = tabs.get(selected);
+		if (!page) throw Error("Selected tab closed. Select a tab explicitly.");
+		if (op === "iris_panel") {
+			if (target !== "iris") throw Error("Start Iris first");
+			if (a.surface === "page") {
+				await select(selected);
+				return list();
+			}
+			if (page.info.url === "about:blank")
+				throw Error("Navigate to a web page first");
+			web(page.info.url);
+			if (!panel) panel = await openPanel(file, send, page.session, selected);
+			Object.assign(panel, await panel.verify());
+			panel.seen = null;
+			return list();
+		}
+		if (panel && op === "navigate") throw Error("Return to the page first");
+		const tab = panel || page;
+		if (panel) {
+			const dims = await panel.verify();
+			panel.matched = dims.matched;
+			state.panelMatchesPage = dims.matched;
+			if (!dims.matched && op !== "snapshot")
+				throw Error(
+					"Panel is not bound to the selected page. Return to page and select the intended tab.",
+				);
+			if (dims.width !== panel.width || dims.height !== panel.height) {
+				Object.assign(panel, dims);
+				panel.seen = null;
+				throw Error("Panel resized. Take another snapshot.");
+			}
+		}
+
 		const call = tab.session;
 		if (op === "navigate" || op === "new_tab") {
 			const url = web(a.url).href;
@@ -220,6 +261,18 @@ export function browser(target) {
 			const {
 				frameTree: { frame },
 			} = await call("Page.getFrameTree");
+			if (panel) {
+				if (frame.url !== panel.url) throw Error("Panel navigated away");
+				const {
+					frameTree: { frame: owner },
+				} = await page.session("Page.getFrameTree");
+				return JSON.stringify([
+					frame.loaderId,
+					owner.loaderId,
+					owner.url,
+					owner.urlFragment,
+				]);
+			}
 			if (frame.url !== "about:blank") web(frame.url);
 			if (frame.unreachableUrl) throw Error("Browser could not load this page");
 			return JSON.stringify([frame.loaderId, frame.url, frame.urlFragment]);
@@ -240,7 +293,7 @@ export function browser(target) {
 		if (tab.seen !== current)
 			throw Error("Take a snapshot of the selected document before acting.");
 		function bounds(x, y) {
-			if (x < 0 || y < 0 || x >= width || y >= height)
+			if (x < 0 || y < 0 || x >= state.width || y >= state.height)
 				throw Error("Outside browser viewport");
 		}
 		const { x, y } = a;

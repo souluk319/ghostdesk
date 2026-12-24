@@ -1,1 +1,1 @@
-{"mcpServers":{"ghostdesk":{"command":"/bin/sh","args":["-c","exec node \"${CODEX_HOME:-$HOME/.codex}/plugins/cache/ghostdesk-tools/ghostdesk/0.2.0/server.mjs\""]}}}
+{"mcpServers":{"ghostdesk":{"command":"/bin/sh","args":["-c","exec node \"${CODEX_HOME:-$HOME/.codex}/plugins/cache/ghostdesk-tools/ghostdesk/0.2.1/server.mjs\""]}}}

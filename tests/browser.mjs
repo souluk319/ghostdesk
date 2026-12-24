@@ -51,8 +51,8 @@ async function call(name, args = {}, reject = false) {
 	if (name === "snapshot") {
 		const png = Buffer.from(result.content[1].data, "base64");
 		assert.equal(png.toString("ascii", 1, 4), "PNG");
-		assert.equal(png.readUInt32BE(16), 1280);
-		assert.equal(png.readUInt32BE(20), 800);
+		assert.equal(png.readUInt32BE(16), JSON.parse(msg).width);
+		assert.equal(png.readUInt32BE(20), JSON.parse(msg).height);
 		if (process.env.GHOSTDESK_SHOTS)
 			writeFileSync(
 				join(process.env.GHOSTDESK_SHOTS, target + "-" + id + ".png"),
@@ -90,7 +90,7 @@ const shot = () => call("snapshot");
 try {
 	assert.equal(
 		JSON.parse((await lines.next()).value).result.serverInfo.version,
-		"0.2.0",
+		"0.2.1",
 	);
 	const doctor = await call("doctor");
 	assert(doctor.browsers[target]);
@@ -147,6 +147,24 @@ try {
 	await call("navigate", { url: url + "/B" });
 	await call("click", { x: 180, y: 195 }, true);
 	await shot();
+	if (target === "iris") {
+		const state = await call("iris_panel", { surface: "panel" });
+		assert.equal(state.surface, "panel");
+		assert.equal(state.panelMatchesPage, true);
+		await call("navigate", { url: url + "/C" }, true);
+		await call("type", { text: "no snapshot" }, true);
+		await shot();
+		await call("click", { x: 90, y: 270 });
+		await call("click", { x: state.width + 1, y: 10 }, true);
+		await call("type", { text: "고스트데스크 검증 734" });
+		await shot();
+		await call("iris_panel", { surface: "page" });
+		await call("click", { x: 100, y: 160 }, true);
+		assert.equal((await shot()).tabs.find((t) => t.selected).id, second);
+		await call("iris_panel", { surface: "panel" });
+		assert.equal((await shot()).panelMatchesPage, true);
+		await call("iris_panel", { surface: "page" });
+	} else await call("iris_panel", { surface: "panel" }, true);
 	if (process.argv.includes("--public")) {
 		await call("navigate", { url: "https://docs.python.org/3/" });
 		assert.match((await shot()).tabs.find((t) => t.selected).title, /Python/i);
