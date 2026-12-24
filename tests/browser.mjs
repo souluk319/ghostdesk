@@ -81,7 +81,7 @@ const server = createServer((req, res) => {
 	res.end(`<!doctype html><meta charset=utf-8><title>Same title</title>
  <style>body{font:24px system-ui;margin:0;background:#f6f9ff;color:#1a344d}main{margin:80px}input,button,a{position:absolute;top:170px;left:80px;height:56px;box-sizing:border-box;width:300px;font:20px system-ui;padding:10px;border:1px solid #137679;border-radius:10px}button{left:400px;width:160px;background:#12746d;color:white}a{top:270px;color:#0b5251;text-decoration:none}p{margin-top:260px}footer{margin-top:760px;height:400px}</style>
  <main><h1>GhostDesk · ${page}</h1><form><input aria-label="검색"><button>확인</button></form><a href="/C" target="_blank">상세 페이지 열기 ↗</a><p>대기 중</p><footer>아래쪽 · ${page}</footer></main>
- <script>const label='${page}';document.querySelector('form').onsubmit=async(e)=>{e.preventDefault();const v=document.querySelector('input').value;await fetch('/record?tab='+label+'&q='+encodeURIComponent(v));document.querySelector('p').textContent=label+' · '+v;document.title='확인 '+v;}</script>`);
+ <script>document.querySelector("input").addEventListener("compositionupdate",e=>document.title="조합 "+e.data);const label='${page}';document.querySelector('form').onsubmit=async(e)=>{e.preventDefault();const v=document.querySelector('input').value;await fetch('/record?tab='+label+'&q='+encodeURIComponent(v));document.querySelector('p').textContent=label+' · '+v;document.title='확인 '+v;}</script>`);
 });
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
@@ -117,6 +117,10 @@ try {
 	await shot();
 	await call("select_tab", { id: "unknown" }, true);
 	await call("click", { x: 180, y: 195 });
+	await shot();
+	await call("compose", { text: "두" });
+	assert.equal((await shot()).tabs[1].title, "조합 두");
+	await call("compose", { text: "" });
 	await shot();
 	await call("type", { text: "두 번째 탭" });
 	await shot();
@@ -154,7 +158,20 @@ try {
 		await call("navigate", { url: url + "/C" }, true);
 		await call("type", { text: "no snapshot" }, true);
 		await shot();
+		const pick = label => ({x:205, y:label === "페이지 읽기와 조작" ? 102 : 181, label});
+		await call("select_option", pick("unknown"), true);
+		for (const label of ["현재 화면 보고 답하기", "탭의 동영상 장면 비교", "내 Mac의 MP4 분석", "페이지 읽기와 조작"]) {
+			const {x,y} = pick(label);
+			assert((await call("list_options",{x,y})).labels.includes(label));
+			await call("select_option", pick(label));
+			await shot();
+		}
 		await call("click", { x: 90, y: 270 });
+		await shot();
+		await call("compose", { text: "한" });
+		await shot();
+		await call("compose", { text: "" });
+		await shot();
 		await call("click", { x: state.width + 1, y: 10 }, true);
 		await call("type", { text: "고스트데스크 검증 734" });
 		await shot();
@@ -164,7 +181,19 @@ try {
 		await call("iris_panel", { surface: "panel" });
 		assert.equal((await shot()).panelMatchesPage, true);
 		await call("iris_panel", { surface: "page" });
-	} else await call("iris_panel", { surface: "panel" }, true);
+		for (const view of ["home","overview"]) {
+			await call("iris_workspace", {view});
+			await call("click",{x:20,y:20},true);
+			const current = (await shot()).tabs.find(t => t.selected);
+			assert.equal(current.origin, "iris-workspace");
+			assert.match(current.title, view==="home" ? /새 탭/ : /공간/);
+		}
+		await call("select_tab", { id: second });
+		await shot();
+	} else {
+		await call("iris_panel", { surface: "panel" }, true);
+		await call("iris_workspace", {view:"home"}, true);
+	}
 	if (process.argv.includes("--public")) {
 		await call("navigate", { url: "https://docs.python.org/3/" });
 		assert.match((await shot()).tabs.find((t) => t.selected).title, /Python/i);

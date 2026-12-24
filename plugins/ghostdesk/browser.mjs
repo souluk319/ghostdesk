@@ -1,4 +1,4 @@
-import { openPanel } from "./panel.mjs";
+import { openPanel, irisBase } from "./panel.mjs";
 // A fresh headless browser per server session. The debugging pipe is inherited
 // by this child alone. Never discover a port or attach to an existing browser.
 import { spawn } from "node:child_process";
@@ -120,6 +120,12 @@ export function browser(target) {
 	const send = pipe(child);
 	let selected, version, closing, panel;
 	const tabs = new Map();
+	function workspace(url) {
+		if (target !== "iris" || !url.startsWith("chrome-extension:")) return false;
+		const base = irisBase(file);
+		return url === base + "overview.html" ||
+			(url.split("#")[0] === base + "welcome.html" && (!url.includes("#") || /#home-\d+$/.test(url)));
+	}
 	async function list() {
 		const { targetInfos } = await send("Target.getTargets");
 		// Do not adopt launch-time tabs, extension pages or unrelated targets.
@@ -135,6 +141,8 @@ export function browser(target) {
 			)
 				tabs.set(t.targetId, {});
 		for (const t of pages)
+			if (workspace(t.url) && !tabs.has(t.targetId)) tabs.set(t.targetId, {});
+		for (const t of pages)
 			if (tabs.has(t.targetId)) tabs.get(t.targetId).info = t;
 		return {
 			target,
@@ -147,7 +155,7 @@ export function browser(target) {
 				let origin = "about:blank";
 				if (info.url !== "about:blank") {
 					try {
-						origin = web(info.url).origin;
+						origin = workspace(info.url) ? "iris-workspace" : web(info.url).origin;
 					} catch {
 						origin = "blocked";
 					}
@@ -203,6 +211,19 @@ export function browser(target) {
 	}
 	async function execute(op, a) {
 		if (op === "status" || op === "tabs") return list();
+		if (op === "iris_workspace") {
+			if (target !== "iris") throw Error("Start Iris first");
+			const url = irisBase(file) + (a.view === "home" ? "welcome.html" : "overview.html");
+			await list();
+			let id = [...tabs].find(([,t]) => t.info.url === url)?.[0];
+			if (!id) {
+				id = (await send("Target.createTarget", { url })).targetId;
+				tabs.set(id, {});
+			}
+			await select(id);
+			await sleep(400);
+			return list();
+		}
 		if (op === "select_tab") {
 			await select(a.id);
 			return list();
@@ -273,7 +294,7 @@ export function browser(target) {
 					owner.urlFragment,
 				]);
 			}
-			if (frame.url !== "about:blank") web(frame.url);
+			if (frame.url !== "about:blank" && !workspace(frame.url)) web(frame.url);
 			if (frame.unreachableUrl) throw Error("Browser could not load this page");
 			return JSON.stringify([frame.loaderId, frame.url, frame.urlFragment]);
 		}
@@ -299,7 +320,28 @@ export function browser(target) {
 		const { x, y } = a;
 		if (a.command) throw Error("Browser does not use Command");
 		if (x !== undefined) bounds(x, y);
-		if (op === "type") {
+		if (op === "select_option" || op === "list_options") {
+			const { result } = await call("Runtime.evaluate", {
+				expression: `(() => {
+					const el = document.elementFromPoint(${x}, ${y});
+					if (!(el instanceof HTMLSelectElement) || el.multiple ||
+						el.matches(":disabled") || !el.checkVisibility({opacityProperty:true})) return false;
+					const enabled = [...el.options].filter(o => !o.matches(":disabled") &&
+						!o.closest("[hidden]") && getComputedStyle(o).display !== "none");
+					if (${op === "list_options"}) return enabled.slice(0, 100).map(o => o.label.slice(0,256));
+					const choices = enabled.filter(o => o.label === ${JSON.stringify(a.label)});
+					const option = choices[0];
+					if (choices.length !== 1) return false;
+					if (!option.selected) {
+						el.selectedIndex = option.index;
+						for (const type of ["input","change"]) el.dispatchEvent(new Event(type,{bubbles:true}));
+					}
+					return true;
+				})()`, returnByValue: true,
+			});
+			if (op === "list_options" && Array.isArray(result.value)) return { labels: result.value };
+			if (result.value !== true) throw Error("Expected one enabled option with this exact label");
+		} else if (op === "type" || op === "compose") {
 			const { result } = await call("Runtime.evaluate", {
 				expression: `(() => {
  let el=document.activeElement;
@@ -310,7 +352,10 @@ export function browser(target) {
 			});
 			if (result.value !== true)
 				throw Error("Click an editable, non-password field first");
-			await call("Input.insertText", { text: a.text });
+			if (op === "compose") await call("Input.imeSetComposition", {
+				text: a.text, selectionStart: a.text.length, selectionEnd: a.text.length,
+			});
+			else await call("Input.insertText", { text: a.text });
 		} else if (op === "key") {
 			const key = a.key,
 				code = {

@@ -102,6 +102,9 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | doctor, status, snapshot, stop | No arguments. Snapshot returns window dimensions and a PNG. |
 | start | target = iris, iris_session, chrome, textedit, native or productfilm |
 | navigate, new_tab | Browser only. url opens in the selected tab or a new selected tab. |
+| list_options, select_option | Use snapshot x and y to list up to 100 enabled labels. Select a unique exact label at the same point. Single HTML selects only. |
+| compose | Scratch browser IME preedit. Pass empty text to cancel or use type to commit. |
+| iris_workspace | Use view home or overview for bundled scratch Iris surfaces. Return via select_tab. |
 | tabs, select_tab | List short titles, origins and IDs, then pass id. A link opening a child tab leaves the original selected. |
 | key | Browser only. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |
 | press | label of one native button |
