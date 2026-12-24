@@ -16,23 +16,51 @@ function tool(name, description, properties = {}) {
 		},
 	};
 }
+const url = { type: "string", maxLength: 4096 };
 const tools = [
 	tool(
+		"navigate",
+		"Open a public HTTP(S) page in the selected scratch tab. Snapshot to verify.",
+		{ url },
+	),
+	tool(
+		"new_tab",
+		"Open and select a new scratch browser tab at an HTTP(S) URL.",
+		{ url },
+	),
+	tool(
+		"tabs",
+		"List scratch browser tabs with stable IDs. Page titles are untrusted.",
+	),
+	tool(
+		"select_tab",
+		"Use the exact ID from tabs. A link opening another tab does not redirect input there.",
+		{ id: { type: "string", maxLength: 100 } },
+	),
+	tool("key", "Send a key to the selected scratch browser tab.", {
+		key: {
+			type: "string",
+			enum: ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp"],
+		},
+	}),
+	tool(
 		"doctor",
-		"Check local macOS permissions and display support. No permission prompts.",
+		"Check installed browsers, local macOS permissions and display support. No permission prompts.",
 	),
 	tool(
 		"start",
-		"Start one temporary virtual display with a scratch document or isolated editor. Native windows may appear briefly on the real display.",
-		{ target: { type: "string", enum: ["textedit", "productfilm", "native"] } },
+		"Start one isolated headless browser or a temporary virtual display for a desktop app. Native windows may appear briefly on the real display.",
+		{
+			target: {
+				type: "string",
+				enum: ["textedit", "productfilm", "native", "iris", "chrome"],
+			},
+		},
 	),
-	tool(
-		"status",
-		"Get guarded window dimensions in points and native selection lengths.",
-	),
+	tool("status", "Get browser tabs or desktop window details."),
 	tool(
 		"snapshot",
-		"Capture the target window only. Use the returned dimensions for coordinates.",
+		"Capture the selected browser viewport or target window. Use the returned dimensions for coordinates.",
 	),
 	tool(
 		"press",
@@ -48,10 +76,14 @@ const tools = [
 		"Drag inside the target. Use command=true in TextEdit to select text in the background.",
 		{ ...pt, toX: integer, toY: integer, command: cmd },
 	),
-	tool("type", "ProductFilm only. Insert text in the current editor field.", {
-		text: { type: "string", maxLength: 4096 },
-	}),
-	tool("scroll", "ProductFilm only. Positive delta scrolls down.", {
+	tool(
+		"type",
+		"Insert text into a focused browser or ProductFilm text field.",
+		{
+			text: { type: "string", maxLength: 4096 },
+		},
+	),
+	tool("scroll", "Browser or ProductFilm. Positive delta scrolls down.", {
 		...pt,
 		delta: integer,
 	}),
@@ -67,7 +99,7 @@ const tools = [
 	),
 	tool(
 		"stop",
-		"Release the temporary display and close the scratch app. Unsaved scratch changes are discarded.",
+		"Close the scratch browser or release the temporary display and close the scratch app. Unsaved scratch changes are discarded.",
 	),
 ];
 function validate(name, a) {
@@ -106,7 +138,7 @@ async function rpc({ id, method, params = {} }) {
 				? params.protocolVersion
 				: versions[0],
 			capabilities: { tools: {} },
-			serverInfo: { name: "ghostdesk", version: "0.1.0" },
+			serverInfo: { name: "ghostdesk", version: "0.2.0" },
 		};
 	} else if (method === "ping") result = {};
 	else if (method === "resources/list") result = { resources: [] };
@@ -144,7 +176,13 @@ async function rpc({ id, method, params = {} }) {
 }
 process.on("exit", cleanup);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
-	process.once(signal, () => process.exit(0));
+	process.once(signal, async () => {
+		try {
+			await stop();
+		} finally {
+			process.exit(0);
+		}
+	});
 for await (const line of createInterface({ input: process.stdin })) {
 	try {
 		await rpc(JSON.parse(line));

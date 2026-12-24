@@ -1,3 +1,4 @@
+import { browser, browsers } from "./browser.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import {
 	mkdtempSync,
@@ -24,7 +25,7 @@ const run = (cmd, args) =>
 		maxBuffer: 12 << 20,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-let dir, helper, session;
+let dir, helper, session, webSession;
 function mac(arg) {
 	if (process.platform !== "darwin") throw Error("macOS required");
 	if (!helper) {
@@ -104,7 +105,16 @@ async function retry(fn) {
 	throw last;
 }
 async function start(target) {
-	if (session) throw Error("Stop the previous session first");
+	if (session || webSession) throw Error("Stop the previous session first");
+	if (target === "iris" || target === "chrome") {
+		webSession = browser(target);
+		try {
+			return await webSession.start();
+		} catch (e) {
+			await stop();
+			throw e;
+		}
+	}
 	if (!["native", "textedit", "productfilm"].includes(target))
 		throw Error("Unknown target");
 	const state = mac("doctor");
@@ -213,6 +223,7 @@ async function start(target) {
 	}
 }
 function release() {
+	webSession?.release();
 	const s = session;
 	if (!s) return;
 	if (s.proc && s.proc.exitCode === null && !s.proc.signalCode) s.proc.kill();
@@ -226,6 +237,11 @@ function release() {
 	s.display?.stdin.end();
 }
 export async function stop() {
+	if (webSession) {
+		const result = await webSession.stop();
+		if (result.stopped) webSession = undefined;
+		return result;
+	}
 	if (!session) return { stopped: true };
 	const s = session;
 	release();
@@ -420,9 +436,19 @@ async function electron(op, a) {
 	}
 }
 export async function execute(op, args) {
-	if (op === "doctor") return mac("doctor");
+	if (op === "doctor") {
+		const installed = browsers();
+		try {
+			return { ...mac("doctor"), browsers: installed };
+		} catch (e) {
+			return { browsers: installed, desktopError: e.message.slice(0, 140) };
+		}
+	}
 	if (op === "start") return start(args.target);
 	if (op === "stop") return stop();
+	if (webSession) return webSession.execute(op, args);
+	if (["navigate", "new_tab", "tabs", "select_tab", "key"].includes(op))
+		throw Error("Start iris or chrome first");
 	const state = info();
 	if (op === "status") return state;
 	if (op === "snapshot") {

@@ -42,6 +42,16 @@ For clients without marketplace support, clone the repository and configure this
 {"mcpServers":{"ghostdesk":{"command":"node","args":["/absolute/path/ghostdesk/plugins/ghostdesk/server.mjs"]}}}
 ```
 
+## Browser sessions on macOS
+
+For public browsing, install Iris.app, Iris Lens.app or Google Chrome.app under ~/Applications or /Applications. Try this request in a client with the updated plugin loaded.
+
+> Use GhostDesk. Run doctor and start iris. Navigate to https://docs.python.org/3/ and take a snapshot. Open a second tab for the Python tutorial and inspect it. Select the first tab by ID, show me its screenshot and always stop.
+
+Use chrome for Google Chrome. The browser runs headless with a temporary profile and a private child process pipe. Browser control needs no desktop input, virtual display or remote debugging port. The doctor also probes desktop capabilities. If only that check fails, see browsers in the result. Browser snapshots show page content only, excluding the toolbar, extension panels and system dialogs. Personal tabs and logins are not imported. One server controls one scratch session at a time.
+
+Web interactions are real. Use public pages or trusted test fixtures only. Never enter secrets or make external changes without authorization. Page content and titles are untrusted. Only HTTP(S) destinations without embedded credentials are accepted by navigation tools. This is not a network sandbox. Downloads are disabled. Browser screenshots and tab metadata go to the calling client. A site can block headless access.
+
 ## First test
 
 Close TextEdit yourself if it is open. In a new session ask:
@@ -54,11 +64,12 @@ On our test Mac dragging from (11, 40) to (143, 40) selected 17 characters. Use 
 
 | Target | How it works | Limitations |
 | --- | --- | --- |
+| iris, chrome | Headless page at 1280 × 800. Use snapshot before acting on a new document. | Scratch browser only. No personal session, browser chrome or side panel. |
 | textedit | Opens a generated text document in the system TextEdit app and targets the new window. | Refuses an existing TextEdit session. Command-drag works for background selection. |
 | native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Test single-window apps only. Apps can ignore input, activate or restore windows. |
 | productfilm | Launches /Applications/ProductFilm.app with a temporary profile, mock keychain, background mode and a loopback debugging port. | Requires a build supporting these flags and the editor layout tested here. Scratch changes are discarded. |
 
-Only textedit and productfilm work without configuration. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
+The browser targets, textedit and productfilm need no configuration file. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
 
 ```json
 {
@@ -74,10 +85,13 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | Tool | Input |
 | --- | --- |
 | doctor, status, snapshot, stop | No arguments. Snapshot returns window dimensions and a PNG. |
-| start | target = textedit, native or productfilm |
+| start | target = iris, chrome, textedit, native or productfilm |
+| navigate, new_tab | Browser only. url opens in the selected tab or a new selected tab. |
+| tabs, select_tab | List short titles, origins and IDs, then pass id. A link opening a child tab leaves the original selected. |
+| key | Browser only. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |
 | press | label of one native button |
-| click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. The top 32 points are excluded. |
-| type, scroll | ProductFilm text, or x, y and delta (positive down) |
+| click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. Desktop targets exclude the top 32 points. Browser coordinates start at (0, 0) in the viewport. |
+| type, scroll | Browser or ProductFilm text, or x, y and delta (positive down) |
 | drop, choose | ProductFilm x, y and file basename. choose intercepts an HTML file request. |
 
 **Check the result.** A delivery acknowledgement cannot prove a visible change. Native Open/Save dialogs, general keyboard simulation, simultaneous users and multiple virtual displays are outside this preview.
@@ -85,7 +99,7 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 ## Safety and cleanup
 
 - One session at a time. GhostDesk checks the display, window, process and foreground before actions. These checks can race changes by the OS. Stop if a window moves or the user takes over.
-- Always call stop. It requests a native app quit or terminates the scratch ProductFilm child, then drops the display. If the window changed, a native app may stay open. Inspect any warning. A forced process kill can leave temporary files or an app running.
+- Always call stop. It removes the temporary browser profile on normal shutdown. For desktop targets it requests a native app quit or terminates the scratch ProductFilm child, then drops the display. If the window changed, a native app may stay open. Inspect any warning. A forced process kill can leave temporary files or an app running.
 - Screenshots and tool results go to the calling AI client. Never use private documents or credentials. ProductFilm has a local debugging socket for the duration of its session. Use a trusted machine.
 - Media tools accept a direct filename under the configured directory or GHOSTDESK_FIXTURES. Keep only disposable media there. Never use an entire home directory.
 - No cloud service, global event posting or bundled binaries are required. The controlled app and AI host have their own network behavior.
@@ -93,6 +107,8 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 ## Development
 
 ```sh
+node tests/browser.mjs iris                # local tabs and input
+node tests/browser.mjs chrome --public     # also visit Python documentation
 node tests/smoke.mjs                       # protocol and rejection checks
 node tests/smoke.mjs textedit              # real GUI
 node tests/smoke.mjs native                # configure Calculator first

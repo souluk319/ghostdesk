@@ -1,0 +1,340 @@
+// A fresh headless browser per server session. The debugging pipe is inherited
+// by this child alone. Never discover a port or attach to an existing browser.
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { StringDecoder } from "node:string_decoder";
+
+function executable(target) {
+	if (process.platform !== "darwin") return;
+	const names = target === "iris" ? ["Iris", "Iris Lens"] : ["Google Chrome"];
+	for (const base of [join(homedir(), "Applications"), "/Applications"]) {
+		for (const name of names) {
+			const file = join(
+				base,
+				name + ".app",
+				"Contents/MacOS",
+				target === "iris" ? "Iris" : name,
+			);
+			if (existsSync(file)) return file;
+		}
+	}
+}
+export const browsers = () => ({
+	iris: !!executable("iris"),
+	chrome: !!executable("chrome"),
+});
+function web(url) {
+	const u = new URL(url);
+	if (!["http:", "https:"].includes(u.protocol) || u.username || u.password)
+		throw Error("Use an HTTP(S) URL without credentials");
+	return u;
+}
+function pipe(child) {
+	const input = child.stdio[3],
+		output = child.stdio[4];
+	let id = 0,
+		buffer = "",
+		closed = false;
+	const decoder = new StringDecoder("utf8"),
+		pending = new Map();
+	function close() {
+		closed = true;
+		for (const cb of pending.values())
+			cb({ error: { message: "Browser disconnected" } });
+	}
+	for (const stream of [input, output, child]) stream.on("error", close);
+	output.on("end", close);
+	child.on("exit", close);
+	output.on("data", (chunk) => {
+		buffer += decoder.write(chunk);
+		if (buffer.length > 24 << 20) {
+			close();
+			child.kill();
+			return;
+		}
+		let i;
+		while ((i = buffer.indexOf("\0")) >= 0) {
+			const raw = buffer.slice(0, i);
+			buffer = buffer.slice(i + 1);
+			try {
+				const msg = JSON.parse(raw);
+				pending.get(msg.id)?.(msg);
+			} catch {
+				close();
+				return;
+			}
+		}
+	});
+	return (method, params = {}, sessionId) =>
+		new Promise((resolve, reject) => {
+			if (closed) return reject(Error("Browser disconnected"));
+			const key = ++id;
+			const timeout = setTimeout(() => {
+				pending.delete(key);
+				reject(Error(method + " timed out. Check the tab before retrying."));
+			}, 15000);
+			pending.set(key, (msg) => {
+				clearTimeout(timeout);
+				pending.delete(key);
+				if (msg.error) reject(Error(method + ": " + msg.error.message));
+				else resolve(msg.result);
+			});
+			input.write(
+				JSON.stringify({ id: key, method, params, sessionId }) + "\0",
+			);
+		});
+}
+
+const width = 1280,
+	height = 800;
+export function browser(target) {
+	const file = executable(target);
+	if (!file)
+		throw Error("Install " + target + " in Applications or ~/Applications");
+	const root = mkdtempSync(join(tmpdir(), "ghostdesk-browser-"));
+	const child = spawn(
+		file,
+		[
+			"--user-data-dir=" + root,
+			"--remote-debugging-pipe",
+			"--headless=new",
+			"--use-mock-keychain",
+			"--no-first-run",
+			"--no-default-browser-check",
+			"--disable-background-networking",
+			"--disable-sync",
+			"--mute-audio",
+			"--window-size=" + width + "," + height,
+			"about:blank",
+		],
+		{
+			cwd: root,
+			stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+			env: { ...process.env, IRIS_PROFILE_DIR: root },
+		},
+	);
+	const send = pipe(child);
+	let selected, version, closing;
+	const tabs = new Map();
+	async function list() {
+		const { targetInfos } = await send("Target.getTargets");
+		// Do not adopt launch-time tabs, extension pages or unrelated targets.
+		const pages = targetInfos.filter((t) => t.type === "page");
+		for (const id of tabs.keys())
+			if (!pages.some((t) => t.targetId === id)) tabs.delete(id);
+		for (const t of pages)
+			if (tabs.has(t.openerId) && !tabs.has(t.targetId))
+				tabs.set(t.targetId, {});
+		for (const t of pages)
+			if (tabs.has(t.targetId)) tabs.get(t.targetId).info = t;
+		return {
+			target,
+			version,
+			width,
+			height,
+			tabs: Array.from(tabs, ([id, { info }]) => {
+				let origin = "about:blank";
+				if (info.url !== "about:blank") {
+					try {
+						origin = web(info.url).origin;
+					} catch {
+						origin = "blocked";
+					}
+				}
+				return {
+					id,
+					selected: id === selected,
+					origin,
+					title: origin === "blocked" ? "" : info.title.slice(0, 180),
+				};
+			}),
+		};
+	}
+	async function select(id) {
+		await list();
+		const tab = tabs.get(id);
+		if (!tab) throw Error("Unknown or closed tab. List tabs and select one.");
+		if (!tab.session) {
+			const { sessionId } = await send("Target.attachToTarget", {
+				targetId: id,
+				flatten: true,
+			});
+			const call = (method, params) => send(method, params, sessionId);
+			await call("Page.enable");
+			await call("Page.setInterceptFileChooserDialog", { enabled: true });
+			await call("Emulation.setDeviceMetricsOverride", {
+				width,
+				height,
+				deviceScaleFactor: 1,
+				mobile: false,
+			});
+			tab.session = call;
+		}
+		// Activates only a tab in this headless process.
+		tab.seen = null;
+		await tab.session("Page.bringToFront");
+		selected = id;
+	}
+	async function create() {
+		const { targetId } = await send("Target.createTarget", {
+			url: "about:blank",
+		});
+		tabs.set(targetId, {});
+		await select(targetId);
+	}
+	async function start() {
+		version = (await send("Browser.getVersion")).product;
+		await send("Browser.setDownloadBehavior", { behavior: "deny" });
+		await create();
+		return list();
+	}
+	async function execute(op, a) {
+		if (op === "status" || op === "tabs") return list();
+		if (op === "select_tab") {
+			await select(a.id);
+			return list();
+		}
+		if (op === "new_tab") {
+			web(a.url);
+			await create();
+		}
+		const state = await list(),
+			tab = tabs.get(selected);
+		if (!tab) throw Error("Selected tab closed. Select a tab explicitly.");
+		const call = tab.session;
+		if (op === "navigate" || op === "new_tab") {
+			const url = web(a.url).href;
+			tab.seen = null;
+			const result = await call("Page.navigate", { url });
+			if (result.errorText || result.isDownload)
+				throw Error(result.errorText || "Downloads disabled");
+			await sleep(350);
+			return list();
+		}
+		// Bind a screenshot to both the exact page and the document generation,
+		// including a reload at the same URL. Never fall back to another tab.
+		async function documentKey() {
+			const {
+				frameTree: { frame },
+			} = await call("Page.getFrameTree");
+			if (frame.url !== "about:blank") web(frame.url);
+			if (frame.unreachableUrl) throw Error("Browser could not load this page");
+			return JSON.stringify([frame.loaderId, frame.url, frame.urlFragment]);
+		}
+		const current = await documentKey();
+		if (op === "snapshot") {
+			const { data } = await call("Page.captureScreenshot", {
+				format: "png",
+				captureBeyondViewport: false,
+			});
+			if (current !== (await documentKey()))
+				throw Error("Page changed during capture. Take another snapshot.");
+			tab.seen = current;
+			return { ...state, png: data };
+		}
+		if (tab.info.url === "about:blank")
+			throw Error("Navigate to a web page first");
+		if (tab.seen !== current)
+			throw Error("Take a snapshot of the selected document before acting.");
+		function bounds(x, y) {
+			if (x < 0 || y < 0 || x >= width || y >= height)
+				throw Error("Outside browser viewport");
+		}
+		const { x, y } = a;
+		if (a.command) throw Error("Browser does not use Command");
+		if (x !== undefined) bounds(x, y);
+		if (op === "type") {
+			const { result } = await call("Runtime.evaluate", {
+				expression: `(() => {
+ let el=document.activeElement;
+ while(el?.shadowRoot?.activeElement)el=el.shadowRoot.activeElement;
+ return !!el && !el.disabled && !el.readOnly && (el.isContentEditable || el.tagName==='TEXTAREA' || (el.tagName==='INPUT' && ['text','search','url','email','tel'].includes(el.type)));
+ })()`,
+				returnByValue: true,
+			});
+			if (result.value !== true)
+				throw Error("Click an editable, non-password field first");
+			await call("Input.insertText", { text: a.text });
+		} else if (op === "key") {
+			const key = a.key,
+				code = {
+					Enter: 13,
+					Tab: 9,
+					Escape: 27,
+					Backspace: 8,
+					ArrowDown: 40,
+					ArrowUp: 38,
+				}[key];
+			const params = { key, code: key, windowsVirtualKeyCode: code };
+			await call("Input.dispatchKeyEvent", {
+				type: "keyDown",
+				...params,
+				...(key === "Enter" ? { text: "\r" } : {}),
+			});
+			await call("Input.dispatchKeyEvent", { type: "keyUp", ...params });
+		} else if (op === "click" || op === "drag") {
+			const drag = op === "drag";
+			if (drag) bounds(a.toX, a.toY);
+			const mouse = (type, x, y, buttons) =>
+				call("Input.dispatchMouseEvent", {
+					type,
+					x,
+					y,
+					button: "left",
+					buttons,
+					clickCount: 1,
+				});
+			await mouse("mousePressed", x, y, 1);
+			try {
+				if (drag)
+					for (let i = 1; i <= 12; i++)
+						await mouse(
+							"mouseMoved",
+							x + ((a.toX - x) * i) / 12,
+							y + ((a.toY - y) * i) / 12,
+							1,
+						);
+			} finally {
+				await mouse("mouseReleased", drag ? a.toX : x, drag ? a.toY : y, 0);
+			}
+		} else if (op === "scroll") {
+			await call("Input.dispatchMouseEvent", {
+				type: "mouseWheel",
+				x,
+				y,
+				deltaX: 0,
+				deltaY: a.delta,
+			});
+		} else throw Error("Unsupported browser action");
+		await sleep(280);
+		return { delivered: true, ...(await list()) };
+	}
+	function release() {
+		if (child.pid && child.exitCode === null && !child.signalCode) child.kill();
+	}
+	async function stop() {
+		release();
+		for (
+			let i = 0;
+			i < 40 && child.pid && child.exitCode === null && !child.signalCode;
+			i++
+		)
+			await sleep(100);
+		if (child.pid && child.exitCode === null && !child.signalCode)
+			return { stopped: false, warning: "Scratch browser did not exit" };
+		rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+		return { stopped: true, profileRemoved: !existsSync(root) };
+	}
+	return {
+		start,
+		execute,
+		stop: () =>
+			(closing ??= stop().finally(() => {
+				closing = undefined;
+			})),
+		release,
+	};
+}

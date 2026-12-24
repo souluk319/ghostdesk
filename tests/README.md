@@ -12,3 +12,11 @@ On macOS 26.7.4, Apple Silicon, Node 24.10, the following were observed during d
 The tests check protocol responses, screenshots, selected lengths and cleanup. Inspect the screenshots to judge visual correctness. A delivered event can have no effect. A separate AppKit prototype opened a native sheet in a known folder, but TextEdit's native Open window appeared on the primary screen. General native file dialogs are therefore excluded.
 
 The two marketplaces package the same plugin folder. When changing version, update both manifests, the MCP initialization response and the Codex cache path together. Reinstall into a fresh client profile for packaging tests.
+
+## Headless web pages
+
+Run `node tests/browser.mjs iris` or `node tests/browser.mjs chrome` on a Mac with the corresponding application installed. The default test uses a disposable local web server. Add `--public` to navigate to the Python documentation. Set GHOSTDESK_SHOTS to an existing private folder to inspect the viewport before and after each action.
+
+The stdio test opens two pages with the same title and origin. It checks exactly one Korean submission per tab, a third page opened by a link, scrolling, return to the previous tab, rejection of unknown IDs and input without a fresh snapshot after navigation, and clean shutdown. The fixture uses disposable data. No Playwright installation or user account is needed.
+
+On the test Mac, Iris (Chromium 160) and Chrome 159 completed this sequence. A separate foreground observer sampled 800 times with no change to the foreground application or pointer position. This was a stationary test. It does not measure typing concurrently or test browser toolbar and side panel controls.

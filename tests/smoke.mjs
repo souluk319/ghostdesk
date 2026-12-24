@@ -45,7 +45,7 @@ try {
 		).serverInfo.name,
 		"ghostdesk",
 	);
-	assert.equal((await rpc("tools/list")).tools.length, 12);
+	assert.equal((await rpc("tools/list")).tools.length, 17);
 	await call("start", { target: "shell" }, true);
 	await call("drag", { x: 2 }, true);
 	await call("status", { pid: 1 }, true);
