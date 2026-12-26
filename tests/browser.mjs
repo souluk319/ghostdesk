@@ -90,7 +90,7 @@ const shot = () => call("snapshot");
 try {
 	assert.equal(
 		JSON.parse((await lines.next()).value).result.serverInfo.version,
-		"0.2.1",
+		"0.2.2",
 	);
 	const doctor = await call("doctor");
 	assert(doctor.browsers[target]);

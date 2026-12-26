@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { desktopBlockers } from "../plugins/ghostdesk/engine.mjs";
 const p = spawn(
 	process.execPath,
 	[process.env.GHOSTDESK_SERVER || "plugins/ghostdesk/server.mjs"],
@@ -25,7 +26,10 @@ async function call(name, args = {}, fail = false) {
 	const msg = r.content[0].text;
 	console.log(name, msg.slice(0, 180));
 	assert.equal(!!r.isError, fail, msg);
-	if (fail) return;
+	if (fail) {
+		assert.match(msg, /[.!?] Do not fall back to real mouse or keyboard control\.$/);
+		return;
+	}
 	if (name === "snapshot") {
 		const img = Buffer.from(r.content[1].data, "base64");
 		assert.equal(img.toString("ascii", 1, 4), "PNG");
@@ -35,16 +39,26 @@ async function call(name, args = {}, fail = false) {
 	return JSON.parse(msg);
 }
 try {
-	assert.equal(
-		(
-			await rpc("initialize", {
-				protocolVersion: "2025-06-18",
-				clientInfo: { name: "test", version: "1" },
-				capabilities: {},
-			})
-		).serverInfo.name,
-		"ghostdesk",
-	);
+	const init = await rpc("initialize", {
+		protocolVersion: "2025-06-18",
+		clientInfo: { name: "test", version: "1" },
+		capabilities: {},
+	});
+	assert.equal(init.serverInfo.name, "ghostdesk");
+	assert.match(init.instructions, /never moves the user's real pointer/);
+	const ready = {
+		accessibility: true,
+		capture: true,
+		post: true,
+		displayAPI: true,
+		windowCoordinates: true,
+		screens: 1,
+	};
+	assert.deepEqual(desktopBlockers(ready), []);
+	assert.deepEqual(desktopBlockers({ ...ready, screens: 2 }), [
+		"Desktop targets need exactly one active display. Found 2",
+	]);
+	assert.equal(desktopBlockers({ screens: 1 }).length, 5);
 	assert.equal((await rpc("tools/list")).tools.length, 24);
 	await call("start", { target: "shell" }, true);
 	await call("drag", { x: 2 }, true);

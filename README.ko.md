@@ -7,7 +7,7 @@ Mac에서 다른 일을 하면서 Codex와 Claude Code가 임시 가상 화면�
 ## 준비
 
 - 활성 화면 1개, 잠금 해제된 Mac, Node.js 22.13 이상, Xcode Command Line Tools가 필요합니다.
-- 처음 실행할 때 macOS 보조 프로그램을 로컬에서 컴파일합니다. 호스트에 손쉬운 사용과 화면 기록 권한이 있는지 doctor로 확인하세요.
+- 처음 실행할 때 macOS 보조 프로그램을 로컬에서 컴파일합니다. 호스트에 손쉬운 사용과 화면 기록 권한이 있는지 doctor로 확인하세요. 데스크톱 대상이 거절될 이유는 desktopBlockers에 나옵니다.
 - Apple Silicon의 macOS 26.7.4에서 시험했습니다. 비공개 API를 사용해 OS 업데이트 후 동작이 달라질 수 있습니다.
 
 ## 설치
@@ -27,6 +27,17 @@ claude plugin marketplace add souluk319/ghostdesk
 claude plugin install ghostdesk@ghostdesk-tools
 claude mcp list
 ```
+
+## 실제 마우스와 키보드 지키기
+
+GhostDesk 도구는 전역 입력을 보내지 않습니다. 실제 포인터를 움직이는 것은 AI 클라이언트의 computer use나 System Events 스크립트입니다. GhostDesk가 작업을 거절하면 클라이언트가 그쪽으로 넘어가기 쉽습니다. Claude Code 플러그인에는 이를 막는 가드 훅이 들어 있습니다.
+
+- 프롬프트에 GhostDesk나 고스트데스크를 언급하거나, ghostdesk 스킬이 로드되거나, GhostDesk 도구가 한 번이라도 호출되면 그 대화에 가드가 걸립니다. 켜지거나 꺼질 때 한 줄 알림이 표시됩니다. 서브에이전트에도 적용됩니다.
+- 가드가 걸린 동안 `computer-use` 도구 호출은 모두 거부됩니다. cliclick, pyautogui, pynput, System Events 키 입력과 클릭을 부르는 Bash 명령도 거부됩니다. Bash 검사는 완벽하지 않습니다. 파일로 저장한 스크립트는 걸러내지 못합니다.
+- 그 대화에서 풀려면 메시지를 `ghostdesk guard off` 또는 `고스트데스크 가드 해제`로 시작하세요. GhostDesk를 다시 언급하면 다시 걸립니다. 훅을 아예 끄려면 ~/.config/ghostdesk/config.json에 `"guard": false`를 추가하세요.
+- 훅은 Claude Code 플러그인으로 설치했을 때만 동작합니다. Codex와 직접 MCP 설정에는 서버 안내문과 거절 메시지의 경고만 전달됩니다. 강제력은 없습니다.
+
+그래도 Claude가 포인터를 가져가면 /mcp에서 ghostdesk 서버가 연결됐는지 확인하고 doctor의 desktopBlockers를 보세요. GhostDesk는 아래에 적힌 대상만 다룹니다. 로그인된 브라우저 창, 이미 실행 중인 앱, 네이티브 앱 키보드 입력은 지원하지 않습니다.
 
 ## 브라우저에서 작업하기
 

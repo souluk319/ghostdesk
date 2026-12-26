@@ -1,6 +1,6 @@
 # GhostDesk
 
-Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 20 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
+Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 24 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
 
 **Experimental macOS preview · MIT · [한국어 안내](README.ko.md)**
 
@@ -9,7 +9,7 @@ GhostDesk runs in your login session. It targets a specific process or Electron 
 ## Requirements
 
 - One active display, unlocked Mac, Node.js 22.13+ on PATH, Xcode Command Line Tools. No npm install.
-- Tested on Apple Silicon with macOS 26.7.4 and Node 24.10. Use a host with Accessibility and Screen Recording permissions. Run `doctor` before launching a target. GhostDesk does not grant or prompt for those permissions.
+- Tested on Apple Silicon with macOS 26.7.4 and Node 24.10. Use a host with Accessibility and Screen Recording permissions. Run `doctor` before launching a target. Its desktopBlockers list says what would make a desktop target refuse. GhostDesk does not grant or prompt for those permissions.
 - The helper compiles locally on the first doctor or start call. Private macOS APIs including CGVirtualDisplay and CGEventSetWindowLocation can change. Windows and Linux are unsupported.
 
 ## Install
@@ -41,6 +41,17 @@ For clients without marketplace support, clone the repository and configure this
 ```json
 {"mcpServers":{"ghostdesk":{"command":"node","args":["/absolute/path/ghostdesk/plugins/ghostdesk/server.mjs"]}}}
 ```
+
+## Keeping your real pointer free
+
+GhostDesk tools never post global input. An AI client has other ways to reach your pointer, such as its own computer use or a System Events script, and it tends to reach for them when GhostDesk refuses a task. The Claude Code plugin ships a guard hook that blocks this.
+
+- The guard arms for one conversation when your prompt names GhostDesk, when the ghostdesk skill loads or when any GhostDesk tool is called. You get a one-line notice when it turns on or off. Subagents are covered.
+- While armed, every `computer-use` tool call is denied. So are Bash commands that call cliclick, pyautogui, pynput or System Events keystrokes and clicks. The Bash check is best effort. A script file that posts events is not detected.
+- Start a message with `ghostdesk guard off` to release that conversation. Naming GhostDesk again arms it. Add `"guard": false` to ~/.config/ghostdesk/config.json to switch the hook off.
+- The hook loads only with the Claude Code plugin. Codex and direct MCP setups get the server instructions and a reminder on every refusal. Those are advisory.
+
+If Claude still takes over the pointer, check /mcp for a connected ghostdesk server, then run doctor and read desktopBlockers. GhostDesk covers only the targets listed below. It does not drive your signed-in browser window, an app that is already running or native keyboard input, so say which of those you needed.
 
 ## Browser sessions on macOS
 
@@ -128,6 +139,8 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 node tests/browser.mjs iris                # local tabs and input
 node tests/browser.mjs chrome --public     # also visit Python documentation
 node tests/smoke.mjs                       # protocol and rejection checks
+node tests/guard.mjs                       # guard hook decisions, any OS
+node tests/guard-claude.mjs                # guard in a signed-in Claude Code CLI
 node tests/smoke.mjs textedit              # real GUI
 node tests/smoke.mjs native                # configure Calculator first
 GHOSTDESK_FIXTURES=/path/to/media node tests/smoke.mjs productfilm

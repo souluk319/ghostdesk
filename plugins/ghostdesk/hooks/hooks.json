@@ -1,0 +1,28 @@
+{
+  "description": "Keeps the real pointer and keyboard off limits once a conversation names or uses GhostDesk.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|Skill|mcp__(plugin_ghostdesk_)?ghostdesk__.*|mcp__computer-use__.*|mcp__remote-devices__computer.*)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/guard.mjs\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

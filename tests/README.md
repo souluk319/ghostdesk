@@ -26,3 +26,18 @@ On the test Mac, Iris (Chromium 160) and Chrome 159 completed this sequence. A s
 The Iris browser test also switches to a verified SIDE_PANEL context, checks the selected tab, rejects stale coordinates, types Korean into the question field and returns to the page. Inspect the panel screenshots. It does not submit a question to a provider.
 
 Run `node tests/iris-session.mjs` with Iris Lens installed. This creates a separate browser owner and a local HTTP site with a disposable session cookie. A second process reuses the signed-in document through the installed Iris MCP. The test checks absent grants, address mismatch, reference gating, inactive tab handling, click, scroll, same-URL reload rejection and browser survival. No personal account is used.
+
+## Input guard
+
+Run `node tests/guard.mjs` on any OS. It feeds the shipped hook the JSON that Claude Code sends and checks arming by prompt, tool and skill, denial of real-input tools and scripted input, release, isolation between conversations, the off switch and the shipped matcher. No AI account is needed.
+
+`node tests/guard-claude.mjs` drives a signed-in Claude Code CLI in print mode with the plugin folder and a stand-in server named remote-devices. It spends six short Haiku turns. On Linux with Claude Code 2.1.358 and Node 22.24 the following were observed:
+
+- Before GhostDesk was named or used, the stand-in click returned its result.
+- After one doctor call in the same conversation, the click was denied by the PreToolUse hook and never reached the stand-in. A Bash command containing cliclick was denied too. In a separate run a subagent's Bash call was denied the same way.
+- A prompt naming GhostDesk received the guard notice. The model made no real-input call. The user notice arrived as an informational message reading "UserPromptSubmit says: GhostDesk guard on".
+- After `ghostdesk guard off` the click returned its result again.
+
+A model can also decline on the server instructions alone, so the script only requires that no call reaches the stand-in. Claude Code reserves the computer-use server name and does not load that server in print mode. The built-in server was therefore not exercised. The guard matches its tools by the `mcp__computer-use__` prefix. Confirm on a Mac in an interactive session by naming GhostDesk and then asking for a computer use click. Nothing here was run on macOS.
+
+In the same Linux container `node tests/browser.mjs chrome` also completed against Chromium 159, using a platform shim and a stand-in app path kept outside the repository. That machine has no display or pointer.

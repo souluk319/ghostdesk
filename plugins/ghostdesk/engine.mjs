@@ -439,11 +439,29 @@ async function electron(op, a) {
 		ws.close();
 	}
 }
+// Say why a desktop target would refuse, so the client reports it instead of improvising.
+export function desktopBlockers(s) {
+	const host = " is not granted to the app hosting this client";
+	return [
+		!s.accessibility && "Accessibility" + host,
+		!s.capture && "Screen Recording" + host,
+		!s.post && "Input event access" + host,
+		!s.displayAPI && "This macOS has no virtual display API",
+		!s.windowCoordinates && "This macOS has no targeted window coordinates",
+		s.screens !== 1 &&
+			"Desktop targets need exactly one active display. Found " + s.screens,
+	].filter(Boolean);
+}
 export async function execute(op, args) {
 	if (op === "doctor") {
 		const installed = browsers();
 		try {
-			return { ...mac("doctor"), browsers: installed };
+			const state = mac("doctor");
+			return {
+				...state,
+				browsers: installed,
+				desktopBlockers: desktopBlockers(state),
+			};
 		} catch (e) {
 			return { browsers: installed, desktopError: e.message.slice(0, 140) };
 		}

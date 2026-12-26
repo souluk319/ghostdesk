@@ -160,6 +160,10 @@ function validate(name, a) {
 			throw Error("Invalid " + k);
 	}
 }
+// Clients put this in front of the model for the whole session.
+const instructions =
+	"GhostDesk acts only inside its own scratch browser page or test app. It never moves the user's real pointer or types on their keyboard. Once the user asks for GhostDesk, do not use computer use, System Events, cliclick or any other real mouse or keyboard control in that conversation, including as a fallback. Call doctor first. If doctor lists desktopBlockers, start fails or the target cannot do the task, stop and tell the user what is unsupported instead of finishing the task another way.";
+const noFallback = " Do not fall back to real mouse or keyboard control.";
 const write = (o) =>
 	process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\n");
 const text = (v) => ({ type: "text", text: JSON.stringify(v) });
@@ -173,7 +177,8 @@ async function rpc({ id, method, params = {} }) {
 				? params.protocolVersion
 				: versions[0],
 			capabilities: { tools: {} },
-			serverInfo: { name: "ghostdesk", version: "0.2.1" },
+			serverInfo: { name: "ghostdesk", version: "0.2.2" },
+			instructions,
 		};
 	} else if (method === "ping") result = {};
 	else if (method === "resources/list") result = { resources: [] };
@@ -193,14 +198,16 @@ async function rpc({ id, method, params = {} }) {
 					mimeType: "image/png",
 				});
 		} catch (e) {
+			const msg = String(e.stderr || e.message)
+				.trim()
+				.slice(0, 600);
+			// A refusal is where a client is most tempted to grab the real pointer.
 			result = {
 				isError: true,
 				content: [
 					{
 						type: "text",
-						text: String(e.stderr || e.message)
-							.trim()
-							.slice(0, 600),
+						text: msg + (/[.!?]$/.test(msg) ? "" : ".") + noFallback,
 					},
 				],
 			};
