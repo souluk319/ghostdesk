@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { basename, join, dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -26,7 +26,11 @@ export function linkedIris(executable, config) {
 	const server = join(dirname(executable), "../Resources/mcp/server.mjs");
 	const profile =
 		process.env.IRIS_PROFILE_DIR ||
-		join(homedir(), "Library/Application Support/Iris Lens Standalone");
+		join(
+			homedir(),
+			"Library/Application Support",
+			basename(executable) === "Lensbow" ? "Lensbow" : "Iris Lens Standalone",
+		);
 	const socket = join(profile, "iris-agent.sock");
 	if (
 		!existsSync(server) ||

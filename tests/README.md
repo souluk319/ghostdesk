@@ -15,7 +15,7 @@ The two marketplaces package the same plugin folder. When changing version, upda
 
 ## Headless web pages
 
-Run `node tests/browser.mjs iris` or `node tests/browser.mjs chrome` on a Mac with the corresponding application installed. The default test uses a disposable local web server. Add `--public` to navigate to the Python documentation. Set GHOSTDESK_SHOTS to an existing private folder to inspect the viewport before and after each action.
+Run `node tests/browser.mjs iris` or `node tests/browser.mjs chrome` on a Mac with the corresponding application installed. To check a Lensbow or Iris build that is not installed, set GHOSTDESK_IRIS_APP to the full path of its .app. The default test uses a disposable local web server. Add `--public` to navigate to the Python documentation. Set GHOSTDESK_SHOTS to an existing private folder to inspect the viewport before and after each action.
 
 The stdio test opens two pages with the same title and origin. It checks exactly one Korean submission per tab, a third page opened by a link, scrolling, return to the previous tab, rejection of unknown IDs and input without a fresh snapshot after navigation, and clean shutdown. The fixture uses disposable data. No Playwright installation or user account is needed.
 

@@ -30,7 +30,7 @@ claude mcp list
 
 ## 브라우저에서 작업하기
 
-맥의 응용 프로그램 폴더 또는 사용자 응용 프로그램 폴더에 Iris.app, Iris Lens.app, Google Chrome.app 중 하나가 있어야 합니다. 업데이트한 플러그인을 불러온 뒤 이렇게 요청하세요.
+맥의 응용 프로그램 폴더 또는 사용자 응용 프로그램 폴더에 Lensbow.app, Iris.app, Iris Lens.app, Google Chrome.app 중 하나가 있어야 합니다. 업데이트한 플러그인을 불러온 뒤 이렇게 요청하세요.
 
 > GhostDesk로 doctor를 확인하고 iris를 시작해. 파이썬 공식 문서 https://docs.python.org/3/ 를 열고 화면을 확인해. 새 탭에 튜토리얼을 열어 살펴본 뒤 처음 탭으로 돌아와 캡처를 보여 줘. 끝나면 반드시 stop 해.
 
