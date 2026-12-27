@@ -73,7 +73,7 @@ const tools = [
 	),
 	tool(
 		"start",
-		"Start iris or chrome in a disposable profile, iris_session only for one explicitly authorized existing Iris tab, or a desktop target on a virtual display. Native windows may briefly appear.",
+		"Start iris or chrome in a disposable profile, iris_session only for one explicitly authorized existing Iris tab, or a desktop target on a virtual display. native_running borrows the configured app that is already open: status and menu leave its windows in place, snapshot moves only the active window, stop puts windows back and keeps the app open. Native windows may briefly appear.",
 		{
 			target: {
 				type: "string",
@@ -81,6 +81,7 @@ const tools = [
 					"textedit",
 					"productfilm",
 					"native",
+					"native_running",
 					"iris",
 					"chrome",
 					"iris_session",
@@ -183,7 +184,7 @@ async function rpc({ id, method, params = {} }) {
 				? params.protocolVersion
 				: versions[0],
 			capabilities: { tools: {} },
-			serverInfo: { name: "ghostdesk", version: "0.2.1" },
+			serverInfo: { name: "ghostdesk", version: "0.3.0" },
 		};
 	} else if (method === "ping") result = {};
 	else if (method === "resources/list") result = { resources: [] };
@@ -208,9 +209,7 @@ async function rpc({ id, method, params = {} }) {
 				content: [
 					{
 						type: "text",
-						text: String(e.stderr || e.message)
-							.trim()
-							.slice(0, 600),
+						text: (String(e.stderr || "").trim() || e.message).slice(0, 600),
 					},
 				],
 			};

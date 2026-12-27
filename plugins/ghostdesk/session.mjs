@@ -104,7 +104,7 @@ export function linkedIris(executable, config) {
 	async function start() {
 		await rpc("initialize", {
 			protocolVersion: "2025-06-18",
-			clientInfo: { name: "ghostdesk", version: "0.2.1" },
+			clientInfo: { name: "ghostdesk", version: "0.3.0" },
 			capabilities: {},
 		});
 		proc.stdin.write(
