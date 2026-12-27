@@ -112,6 +112,22 @@ static void guard(pid_t pid) {
               pid,
       @"Target missing or foreground");
 }
+static void attachNative(NSString *path) {
+  NSString *bundle =
+      [NSBundle bundleWithURL:[NSURL fileURLWithPath:path]].bundleIdentifier;
+  NSArray *apps = bundle ? [NSRunningApplication
+                               runningApplicationsWithBundleIdentifier:bundle]
+                         : @[];
+  check(apps.count == 1, @"The app must already be running once");
+  NSRunningApplication *app = apps[0];
+  check([app.bundleURL.path.stringByResolvingSymlinksInPath isEqual:path],
+        @"Unexpected app");
+  guard(app.processIdentifier);
+  emit(@{
+    @"pid" : @(app.processIdentifier),
+    @"birth" : @(app.launchDate.timeIntervalSince1970)
+  });
+}
 static void launchNative(NSString *path) {
   NSURL *url = [NSURL fileURLWithPath:path isDirectory:YES];
   NSString *bundle = [NSBundle bundleWithURL:url].bundleIdentifier;
@@ -162,9 +178,58 @@ static unsigned windowID(id w) {
   CGWindowID wid = 0;
   return w && get && get((__bridge AXUIElementRef)w, &wid) == 0 ? wid : 0;
 }
+// Floating tool panels, such as a transport bar, sit above layer 0. They can
+// hold focus while the document window stays the one to work with.
+static BOOL normalWindow(unsigned wid) {
+  NSArray *info = wid ? CFBridgingRelease(CGWindowListCopyWindowInfo(
+                            kCGWindowListOptionIncludingWindow, wid))
+                      : nil;
+  return info.count == 1 && [info[0][@"kCGWindowLayer"] intValue] == 0;
+}
+static CGRect windowRect(unsigned wid) {
+  CGRect r = CGRectNull;
+  NSArray *info = CFBridgingRelease(
+      CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid));
+  if (info.count == 1)
+    CGRectMakeWithDictionaryRepresentation(
+        (__bridge CFDictionaryRef)info[0][@"kCGWindowBounds"], &r);
+  return r;
+}
+// After its last dialog closes, an app on another Space can report no window at
+// all. Look its document window up by element number and make it main again.
+static id hiddenWindow(pid_t pid) {
+  AXUIElementRef (*create)(CFDataRef) =
+      dlsym(RTLD_DEFAULT, "_AXUIElementCreateWithRemoteToken");
+  NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:4];
+  id best = nil;
+  double area = 0;
+  for (uint64_t n = 0; create && n < 1500 && limit.timeIntervalSinceNow > 0;
+       n++) {
+    struct __attribute__((packed)) {
+      int32_t pid, zero;
+      uint32_t magic;
+      uint64_t element;
+    } token = {pid, 0, 0x636f636f, n};
+    id w = CFBridgingRelease(create((__bridge CFDataRef)[NSData
+        dataWithBytes:&token
+               length:sizeof token]));
+    if (!w || ![attr(w, @"AXSubrole") isEqual:@"AXStandardWindow"] ||
+        !normalWindow(windowID(w)))
+      continue;
+    CGRect r = windowRect(windowID(w));
+    if (r.size.width * r.size.height > area) {
+      area = r.size.width * r.size.height;
+      best = w;
+    }
+  }
+  if (best)
+    AXUIElementSetAttributeValue((__bridge AXUIElementRef)best,
+                                 kAXMainAttribute, kCFBooleanTrue);
+  return best;
+}
 // AXWindows lists only the current Space. The focused and main windows are
 // still reported when the user works in a full-screen app.
-static id frontWindow(id ax) {
+static id frontWindow(id ax, pid_t pid) {
   NSMutableArray *found = [NSMutableArray array];
   for (NSString *k in @[ @"AXFocusedWindow", @"AXMainWindow" ]) {
     id w = attr(ax, k);
@@ -173,9 +238,9 @@ static id frontWindow(id ax) {
   }
   [found addObjectsFromArray:attr(ax, @"AXWindows") ?: @[]];
   for (id w in found)
-    if (windowID(w))
+    if (normalWindow(windowID(w)))
       return w;
-  return nil;
+  return hiddenWindow(pid);
 }
 static BOOL onscreen(unsigned wid, pid_t pid, CGRect *r) {
   for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -187,37 +252,98 @@ static BOOL onscreen(unsigned wid, pid_t pid, CGRect *r) {
           (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], r);
   return NO;
 }
+static void setFrame(id w, CGPoint p, CGSize size) {
+  AXValueRef pos = AXValueCreate(kAXValueCGPointType, &p),
+             s = AXValueCreate(kAXValueCGSizeType, &size);
+  AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXPositionAttribute,
+                               pos);
+  AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute, s);
+  CFRelease(pos);
+  CFRelease(s);
+}
 // Move a window onto the virtual display and shrink it only if it is too big.
-static void bringIn(id w, unsigned wid, pid_t pid, CGRect b, CGRect *r) {
+// Returns the earlier frame if it moved, so an attached app can be put back.
+static NSDictionary *bringIn(id w, unsigned wid, pid_t pid, CGRect b,
+                             CGRect *r) {
   if (onscreen(wid, pid, r) && CGRectContainsRect(b, *r))
-    return;
+    return nil;
+  CGPoint from = CGPointZero;
+  CGSize was = CGSizeZero;
+  id oldPos = attr(w, @"AXPosition"), oldSize = attr(w, @"AXSize");
+  check(oldPos && oldSize, @"Window frame unavailable");
+  AXValueGetValue((__bridge AXValueRef)oldPos, kAXValueCGPointType, &from);
+  AXValueGetValue((__bridge AXValueRef)oldSize, kAXValueCGSizeType, &was);
+  NSDictionary *moved = @{
+    @"window" : @(wid),
+    @"x" : @(from.x),
+    @"y" : @(from.y),
+    @"width" : @(was.width),
+    @"height" : @(was.height)
+  };
   CGPoint p = {b.origin.x + 10, b.origin.y + 32};
   AXValueRef pos = AXValueCreate(kAXValueCGPointType, &p);
   AXError error = AXUIElementSetAttributeValue((__bridge AXUIElementRef)w,
                                                kAXPositionAttribute, pos);
   CFRelease(pos);
   check(error == 0, @"Window move refused");
-  CGSize size = CGSizeZero, max = {b.size.width - 20, b.size.height - 45};
-  id old = attr(w, @"AXSize");
-  if (old)
-    AXValueGetValue((__bridge AXValueRef)old, kAXValueCGSizeType, &size);
-  if (size.width > max.width || size.height > max.height) {
-    size = CGSizeMake(MIN(size.width, max.width), MIN(size.height, max.height));
-    AXValueRef v = AXValueCreate(kAXValueCGSizeType, &size);
-    AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute,
-                                 v);
-    CFRelease(v);
-  }
-  // Wait until the move settles, two equal readings in a row.
+  CGSize size = CGSizeMake(MIN(was.width, b.size.width - 20),
+                           MIN(was.height, b.size.height - 45));
+  BOOL shrink = !CGSizeEqualToSize(size, was);
+  // Wait until the move settles, two equal readings in a row. A maximized
+  // window can ignore the first resize while it changes desktops, so repeat it.
   CGRect last = CGRectNull;
-  for (int i = 0; i < 20; i++) {
+  for (int i = 0; i < 30; i++) {
+    if (shrink && i % 5 == 0 &&
+        !(onscreen(wid, pid, r) && CGRectContainsRect(b, *r)))
+      setFrame(w, p, size);
     usleep(100000);
     if (onscreen(wid, pid, r) && CGRectContainsRect(b, *r) &&
         CGRectEqualToRect(last, *r))
-      return;
+      return moved;
     last = *r;
   }
+  setFrame(w, from, was);
   check(NO, @"Window does not fit on the GhostDesk display");
+  return nil;
+}
+static void postMouse(pid_t pid, unsigned wid, CGRect r, CGPoint point,
+                      int type, BOOL command) {
+  void (*setPoint)(CGEventRef, CGPoint) =
+      dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+  check(setPoint != NULL, @"Targeted coordinates unsupported");
+  NSEvent *ne = [NSEvent
+      mouseEventWithType:type
+                location:NSMakePoint(point.x, r.size.height - point.y)
+           modifierFlags:command ? NSEventModifierFlagCommand : 0
+               timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:wid
+                 context:nil
+             eventNumber:1
+              clickCount:1
+                pressure:type == 2 ? 0 : 1];
+  CGEventRef e = CGEventCreateCopy(ne.CGEvent);
+  CGEventSetLocation(e,
+                     CGPointMake(r.origin.x + point.x, r.origin.y + point.y));
+  CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer, wid);
+  CGEventSetIntegerValueField(
+      e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
+  CGEventSetFlags(e, command ? kCGEventFlagMaskCommand : 0);
+  setPoint(e, point);
+  CGEventPostToPid(pid, e);
+  CFRelease(e);
+}
+// Until its window is clicked once, an app that was never in front can keep
+// document commands disabled. A title bar click is not enough for Cubase, so
+// click the empty margin right below the title bar.
+static void focusEdge(pid_t pid, unsigned wid) {
+  CGRect r = windowRect(wid);
+  check(r.size.width > 200, @"Window frame unavailable");
+  CGPoint point = {r.size.width / 3, 35};
+  guard(pid);
+  postMouse(pid, wid, r, point, 1, NO);
+  usleep(30000);
+  postMouse(pid, wid, r, point, 2, NO);
+  usleep(900000);
 }
 static id menuItem(id menu, NSString *title) {
   id match = nil;
@@ -228,12 +354,15 @@ static id menuItem(id menu, NSString *title) {
     }
   return match;
 }
-static BOOL pressMenu(id ax, NSString *path) {
+static BOOL pressMenu(id ax, NSString *path, pid_t pid, unsigned wid) {
   id item = nil, menu = attr(ax, @"AXMenuBar");
   for (NSString *title in [path componentsSeparatedByString:@" > "]) {
     item = menuItem(menu, title);
     check(item != nil,
           [NSString stringWithFormat:@"Menu item not found: %@", title]);
+    // The first click may only move focus from a floating panel.
+    for (int i = 0; i < 2 && ![attr(item, @"AXEnabled") boolValue]; i++)
+      focusEdge(pid, wid);
     check([attr(item, @"AXEnabled") boolValue],
           [NSString stringWithFormat:@"Menu item disabled: %@", title]);
     menu = [attr(item, @"AXChildren") firstObject];
@@ -320,6 +449,16 @@ static void savePanel(id panel, NSString *path) {
       filteredArrayUsingPredicate:[NSPredicate
                                       predicateWithFormat:@"length > 0"]];
   check(steps.count > 0, @"Choose a folder inside the disk");
+  NSString *part = root;
+  for (NSString *step in steps) {
+    NSNumber *hidden = nil;
+    part = [part stringByAppendingPathComponent:step];
+    [[NSURL fileURLWithPath:part] getResourceValue:&hidden
+                                            forKey:NSURLIsHiddenKey
+                                             error:nil];
+    check(!hidden.boolValue,
+          [NSString stringWithFormat:@"Hidden folder: %@", step]);
+  }
   id found = nil;
   NSString *at = [root stringByAppendingPathComponent:steps[0]];
   id sidebar = findNode(panel, @"AXRole", @"AXOutline", 8);
@@ -366,6 +505,10 @@ static void savePanel(id panel, NSString *path) {
 }
 
 static void operate(NSDictionary *q) {
+  if (q[@"attach"]) {
+    attachNative(q[@"attach"]);
+    return;
+  }
   if (q[@"launch"]) {
     launchNative(q[@"launch"]);
     return;
@@ -373,9 +516,11 @@ static void operate(NSDictionary *q) {
 
   pid_t pid = [q[@"pid"] intValue];
   unsigned did = [q[@"display"] unsignedIntValue];
-  CGRect b = area(did);
-  guard(pid);
   NSString *op = q[@"op"];
+  BOOL restore = [op isEqual:@"restore"];
+  CGRect b = area(did);
+  if (!restore)
+    guard(pid);
   id ax = CFBridgingRelease(AXUIElementCreateApplication(pid));
   NSRunningApplication *app =
       [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
@@ -385,7 +530,29 @@ static void operate(NSDictionary *q) {
               fabs(app.launchDate.timeIntervalSince1970 -
                    [q[@"birth"] doubleValue]) < 0.001,
           @"App identity changed");
+  if (restore) {
+    for (NSDictionary *m in q[@"moved"])
+      for (id w in attr(ax, @"AXWindows"))
+        if (windowID(w) == [m[@"window"] unsignedIntValue]) {
+          CGPoint p = {[m[@"x"] doubleValue], [m[@"y"] doubleValue]};
+          CGSize size = {[m[@"width"] doubleValue],
+                         [m[@"height"] doubleValue]};
+          // The size is clipped while the window still counts as being on the
+          // smaller display, so repeat until it is back.
+          for (int i = 0; i < 12; i++) {
+            setFrame(w, p, size);
+            usleep(150000);
+            CGRect now = windowRect([m[@"window"] unsignedIntValue]);
+            if (fabs(now.size.width - size.width) < 2 &&
+                fabs(now.size.height - size.height) < 2)
+              break;
+          }
+        }
+    emit(@{});
+    return;
+  }
   id target = nil;
+  NSDictionary *moved = nil;
   unsigned wid = 0;
   CGRect r = CGRectZero;
   if (q[@"nativePath"]) {
@@ -394,11 +561,15 @@ static void operate(NSDictionary *q) {
       emit(@{});
       return;
     }
-    target = frontWindow(ax);
+    target = frontWindow(ax, pid);
     wid = windowID(target);
     check(wid, @"No app window yet");
     if ([q[@"follow"] boolValue])
-      bringIn(target, wid, pid, b, &r);
+      moved = bringIn(target, wid, pid, b, &r);
+    else if ([op isEqual:@"peek"] || [op isEqual:@"menu"])
+      // Menus work wherever the window is, so leave it in place.
+      check(!q[@"window"] || wid == [q[@"window"] unsignedIntValue],
+            @"Another window is active. Check status first.");
     else
       check(wid == [q[@"window"] unsignedIntValue] && onscreen(wid, pid, &r) &&
                 CGRectContainsRect(b, r),
@@ -449,6 +620,8 @@ static void operate(NSDictionary *q) {
   } mutableCopy];
   if (target)
     res[@"title"] = attr(target, @"AXTitle") ?: @"";
+  if (moved)
+    res[@"moved"] = moved;
   if (q[@"document"]) {
     NSArray *ws = attr(ax, @"AXWindows");
     check(ws.count == 1 && [attr(ws[0], @"AXTitle") hasPrefix:q[@"document"]],
@@ -477,7 +650,7 @@ static void operate(NSDictionary *q) {
   if ([op isEqual:@"menu"]) {
     check(target != nil, @"menu supports native apps only");
     guard(pid);
-    res[@"confirmed"] = @(pressMenu(ax, q[@"path"]));
+    res[@"confirmed"] = @(pressMenu(ax, q[@"path"], pid, wid));
   }
   if ([op isEqual:@"save_as"]) {
     check(target != nil, @"save_as supports native apps only");
@@ -491,9 +664,6 @@ static void operate(NSDictionary *q) {
     check([app terminate], @"Quit request refused");
   }
   if ([op isEqual:@"drag"] || [op isEqual:@"click"]) {
-    void (*setPoint)(CGEventRef, CGPoint) =
-        dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
-    check(setPoint != NULL, @"Targeted coordinates unsupported");
     int steps = [op isEqual:@"drag"] ? 22 : 0;
     double x = [q[@"x"] doubleValue], y = [q[@"y"] doubleValue];
     double dx = [q[@"toX"] doubleValue] - x, dy = [q[@"toY"] doubleValue] - y;
@@ -512,27 +682,8 @@ static void operate(NSDictionary *q) {
       check(point.x >= 0 && point.y >= 32 && point.x < r.size.width &&
                 point.y < r.size.height,
             @"Outside window content");
-      int type = i == 0 ? 1 : i == steps + 1 ? 2 : 6;
-      NSEvent *ne = [NSEvent
-          mouseEventWithType:type
-                    location:NSMakePoint(point.x, r.size.height - point.y)
-               modifierFlags:command ? NSEventModifierFlagCommand : 0
-                   timestamp:NSProcessInfo.processInfo.systemUptime
-                windowNumber:wid
-                     context:nil
-                 eventNumber:1
-                  clickCount:1
-                    pressure:type == 2 ? 0 : 1];
-      CGEventRef e = CGEventCreateCopy(ne.CGEvent);
-      CGEventSetLocation(
-          e, CGPointMake(r.origin.x + point.x, r.origin.y + point.y));
-      CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer, wid);
-      CGEventSetIntegerValueField(
-          e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
-      CGEventSetFlags(e, command ? kCGEventFlagMaskCommand : 0);
-      setPoint(e, point);
-      CGEventPostToPid(pid, e);
-      CFRelease(e);
+      postMouse(pid, wid, r, point, i == 0 ? 1 : i == steps + 1 ? 2 : 6,
+                command);
       usleep(21500);
     }
     guard(pid);

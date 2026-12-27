@@ -96,9 +96,18 @@ function info(op = "status", args = {}) {
 // Follow the native app's active window. Remember it, so input is refused if
 // another window takes over after the last snapshot.
 function follow() {
-	const state = info("status", { follow: true });
+	const { moved, ...state } = info("status", { follow: true });
+	if (moved && !session.moved.some((m) => m.window === moved.window))
+		session.moved.push(moved);
 	session.window = state.window;
 	return state;
+}
+// Read the active window of an attached app without moving it.
+function peek() {
+	session.window = undefined;
+	const { window, title } = info("peek");
+	session.window = window;
+	return { window, title };
 }
 const running = (pid) => {
 	try {
@@ -134,19 +143,28 @@ async function start(target) {
 			throw e;
 		}
 	}
-	if (!["native", "textedit", "productfilm"].includes(target))
+	if (!["native", "native_running", "textedit", "productfilm"].includes(target))
 		throw Error("Unknown target");
 	const state = mac("doctor");
 	if (target === "textedit" && state.textEditRunning)
 		throw Error("TextEdit is already open. Leave existing documents alone.");
-	const s = (session = { target, root: mkdtempSync(join(dir, "session-")) });
+	const s = (session = {
+		target,
+		root: mkdtempSync(join(dir, "session-")),
+		moved: [],
+	});
 	try {
 		s.screen = await display();
-		if (target === "native") {
+		if (target === "native" || target === "native_running") {
 			const path = config().nativeApp;
 			if (!path?.startsWith("/") || !path.endsWith(".app"))
 				throw Error("Set nativeApp in your local GhostDesk config");
 			s.nativePath = realpathSync(path);
+			if (target === "native_running") {
+				s.attached = true;
+				Object.assign(s, mac({ attach: s.nativePath }));
+				return { target, screen: s.screen, ...peek() };
+			}
 			Object.assign(s, mac({ launch: s.nativePath }));
 			// Large apps such as Cubase need about 20 seconds for a first window.
 			await retry(() => {
@@ -252,7 +270,9 @@ function release() {
 	if (s.proc && s.proc.exitCode === null && !s.proc.signalCode) s.proc.kill();
 	if (s.document || s.nativePath) {
 		try {
-			info("quit");
+			// An attached app belongs to the user. Put its windows back, never quit.
+			if (!s.attached) info("quit");
+			else if (s.moved.length) info("restore", { moved: s.moved });
 		} catch {
 			/* Never close an unrecognized window. */
 		}
@@ -277,7 +297,7 @@ export async function stop() {
 	}
 	if (!session) return { stopped: true };
 	const s = session;
-	if (s.nativePath && s.pid && (await quitNative(s)))
+	if (s.nativePath && s.pid && !s.attached && (await quitNative(s)))
 		return {
 			stopped: false,
 			warning:
@@ -293,6 +313,10 @@ export async function stop() {
 		await sleep(100);
 	}
 	session = null;
+	if (s.attached) {
+		rmSync(s.root, { recursive: true, force: true, maxRetries: 3 });
+		return { stopped: true, appKept: true };
+	}
 	let alive = false;
 	if (s.pid)
 		try {
@@ -501,9 +525,13 @@ export async function execute(op, args) {
 		throw Error("Start iris or chrome first");
 	const native = !!session?.nativePath;
 	const state =
-		native && (op === "status" || op === "snapshot")
-			? await retry(follow, 12)
-			: info();
+		session?.attached && op === "status"
+			? peek()
+			: native && (op === "status" || op === "snapshot")
+				? await retry(follow, 12)
+				: native && op === "menu"
+					? {}
+					: info();
 	if (op === "status") return state;
 	if (op === "snapshot") {
 		const file = join(session.root, "window.png");

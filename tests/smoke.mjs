@@ -60,7 +60,7 @@ try {
 		if (target === "textedit") {
 			await call("drag", { x: 11, y: 40, toX: 143, toY: 40, command: true });
 			assert.ok((await call("status")).selectionLengths.some((n) => n > 0));
-		} else if (target === "native") {
+		} else if (target === "native" || target === "native_running") {
 			await call("press", { label: "7" });
 			await call("press", { label: "8" });
 		} else if (process.env.GHOSTDESK_FIXTURES) {

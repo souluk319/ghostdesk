@@ -82,6 +82,7 @@ On our test Mac dragging from (11, 40) to (143, 40) selected 17 characters. Use 
 | iris, chrome | Headless page at 1280 × 800. Use snapshot before acting on a new document. | Scratch browser only. No personal session. Iris has a dedicated panel mode. |
 | textedit | Opens a generated text document in the system TextEdit app and targets the new window. | Refuses an existing TextEdit session. Command-drag works for background selection. |
 | native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Follows the active window of a multi-window app, also behind a full-screen app. Apps can ignore input, activate or restore windows. |
+| native_running | Borrows the configured app that is already open and in the background. status and menu leave its windows in place. snapshot moves only the active window. | App data is shared. stop puts moved windows back and never quits the app. A disabled menu command gets up to two clicks on the empty margin below the title bar. |
 | productfilm | Launches /Applications/ProductFilm.app with a temporary profile, mock keychain, background mode and a loopback debugging port. | Requires a build supporting these flags and the editor layout tested here. Scratch changes are discarded. |
 
 The scratch browser targets, textedit and productfilm need no configuration file. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
@@ -100,7 +101,7 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | Tool | Input |
 | --- | --- |
 | doctor, status, snapshot, stop | No arguments. Snapshot returns window dimensions and a PNG. |
-| start | target = iris, iris_session, chrome, textedit, native or productfilm |
+| start | target = iris, iris_session, chrome, textedit, native, native_running or productfilm |
 | navigate, new_tab | Browser only. url opens in the selected tab or a new selected tab. |
 | list_options, select_option | Use snapshot x and y to list up to 100 enabled labels. Select a unique exact label at the same point. Single HTML selects only. |
 | compose | Scratch browser IME preedit. Pass empty text to cancel or use type to commit. |
