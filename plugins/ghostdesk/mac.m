@@ -156,6 +156,215 @@ static void collectButtons(id u, NSString *label, NSMutableArray *matches,
     collectButtons(child, label, matches, depth + 1, budget);
 }
 
+static unsigned windowID(id w) {
+  AXError (*get)(AXUIElementRef, CGWindowID *) =
+      dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+  CGWindowID wid = 0;
+  return w && get && get((__bridge AXUIElementRef)w, &wid) == 0 ? wid : 0;
+}
+// AXWindows lists only the current Space. The focused and main windows are
+// still reported when the user works in a full-screen app.
+static id frontWindow(id ax) {
+  NSMutableArray *found = [NSMutableArray array];
+  for (NSString *k in @[ @"AXFocusedWindow", @"AXMainWindow" ]) {
+    id w = attr(ax, k);
+    if (w)
+      [found addObject:w];
+  }
+  [found addObjectsFromArray:attr(ax, @"AXWindows") ?: @[]];
+  for (id w in found)
+    if (windowID(w))
+      return w;
+  return nil;
+}
+static BOOL onscreen(unsigned wid, pid_t pid, CGRect *r) {
+  for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
+           kCGWindowListOptionOnScreenOnly, kCGNullWindowID)))
+    if ([i[@"kCGWindowNumber"] unsignedIntValue] == wid &&
+        [i[@"kCGWindowOwnerPID"] intValue] == pid &&
+        [i[@"kCGWindowLayer"] intValue] == 0)
+      return CGRectMakeWithDictionaryRepresentation(
+          (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], r);
+  return NO;
+}
+// Move a window onto the virtual display and shrink it only if it is too big.
+static void bringIn(id w, unsigned wid, pid_t pid, CGRect b, CGRect *r) {
+  if (onscreen(wid, pid, r) && CGRectContainsRect(b, *r))
+    return;
+  CGPoint p = {b.origin.x + 10, b.origin.y + 32};
+  AXValueRef pos = AXValueCreate(kAXValueCGPointType, &p);
+  AXError error = AXUIElementSetAttributeValue((__bridge AXUIElementRef)w,
+                                               kAXPositionAttribute, pos);
+  CFRelease(pos);
+  check(error == 0, @"Window move refused");
+  CGSize size = CGSizeZero, max = {b.size.width - 20, b.size.height - 45};
+  id old = attr(w, @"AXSize");
+  if (old)
+    AXValueGetValue((__bridge AXValueRef)old, kAXValueCGSizeType, &size);
+  if (size.width > max.width || size.height > max.height) {
+    size = CGSizeMake(MIN(size.width, max.width), MIN(size.height, max.height));
+    AXValueRef v = AXValueCreate(kAXValueCGSizeType, &size);
+    AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute,
+                                 v);
+    CFRelease(v);
+  }
+  // Wait until the move settles, two equal readings in a row.
+  CGRect last = CGRectNull;
+  for (int i = 0; i < 20; i++) {
+    usleep(100000);
+    if (onscreen(wid, pid, r) && CGRectContainsRect(b, *r) &&
+        CGRectEqualToRect(last, *r))
+      return;
+    last = *r;
+  }
+  check(NO, @"Window does not fit on the GhostDesk display");
+}
+static id menuItem(id menu, NSString *title) {
+  id match = nil;
+  for (id c in attr(menu, @"AXChildren"))
+    if ([attr(c, @"AXTitle") isEqual:title]) {
+      check(!match, @"Ambiguous menu item");
+      match = c;
+    }
+  return match;
+}
+static BOOL pressMenu(id ax, NSString *path) {
+  id item = nil, menu = attr(ax, @"AXMenuBar");
+  for (NSString *title in [path componentsSeparatedByString:@" > "]) {
+    item = menuItem(menu, title);
+    check(item != nil,
+          [NSString stringWithFormat:@"Menu item not found: %@", title]);
+    check([attr(item, @"AXEnabled") boolValue],
+          [NSString stringWithFormat:@"Menu item disabled: %@", title]);
+    menu = [attr(item, @"AXChildren") firstObject];
+  }
+  check(item && !menu, @"Give the full path to one menu command");
+  AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)item, 2);
+  AXError error = AXUIElementPerformAction((__bridge AXUIElementRef)item,
+                                           kAXPressAction);
+  // A command that opens a modal window can hold its reply until it closes.
+  check(error == 0 || error == kAXErrorCannotComplete, @"Menu press refused");
+  return error == 0;
+}
+
+static id findNode(id e, NSString *key, NSString *value, int depth) {
+  if ([attr(e, key) isEqual:value])
+    return e;
+  // Folder contents can hold thousands of nodes and never hold a control.
+  if (depth > 0 && ![attr(e, @"AXRole") isEqual:@"AXList"])
+    for (id c in attr(e, @"AXChildren")) {
+      id n = findNode(c, key, value, depth - 1);
+      if (n)
+        return n;
+    }
+  return nil;
+}
+static void collectLists(id e, NSMutableArray *found) {
+  for (id c in attr(e, @"AXChildren")) {
+    if ([attr(c, @"AXRole") isEqual:@"AXList"])
+      [found addObject:c];
+    else if ([attr(c, @"AXRole") isEqual:@"AXScrollArea"])
+      collectLists(c, found);
+  }
+}
+static NSString *itemPath(id item) {
+  for (id c in attr(item, @"AXChildren")) {
+    id u = attr(c, @"AXURL");
+    NSURL *url = [u isKindOfClass:NSURL.class] ? u : nil;
+    if (url)
+      return (url.filePathURL ?: url).path.stringByStandardizingPath;
+  }
+  return nil;
+}
+// Find a folder by its real path in a column, waiting for the panel to load.
+static id columnItem(id panel, NSUInteger column, NSString *path) {
+  for (int i = 0; i < 20; i++) {
+    NSMutableArray *lists = [NSMutableArray array];
+    collectLists(findNode(panel, @"AXRole", @"AXBrowser", 8), lists);
+    if (lists.count > column)
+      for (id item in attr(lists[column], @"AXChildren"))
+        if ([itemPath(item) isEqual:path])
+          return @[ lists[column], item ];
+    usleep(150000);
+  }
+  return nil;
+}
+static BOOL rowNamed(id e, NSString *name, int depth) {
+  if ([attr(e, @"AXValue") isEqual:name])
+    return YES;
+  if (depth > 0)
+    for (id c in attr(e, @"AXChildren"))
+      if (rowNamed(c, name, depth - 1))
+        return YES;
+  return NO;
+}
+// Fill in a macOS save panel through accessibility. Key presses do not reach
+// the panel, which another process draws.
+static void savePanel(id panel, NSString *path) {
+  check([attr(panel, @"AXIdentifier") isEqual:@"save-panel"],
+        @"The active window is not a macOS save panel");
+  NSString *folder = path.stringByDeletingLastPathComponent;
+  NSURL *volume = nil;
+  NSString *disk = nil;
+  [[NSURL fileURLWithPath:folder] getResourceValue:&volume
+                                            forKey:NSURLVolumeURLKey
+                                             error:nil];
+  [volume getResourceValue:&disk forKey:NSURLVolumeNameKey error:nil];
+  check(disk.length > 0, @"Cannot identify the disk");
+  check(findNode(panel, @"AXRole", @"AXBrowser", 8) != nil,
+        @"Switch the save panel to column view first");
+  NSString *root = volume.path;
+  NSArray *steps = [[folder substringFromIndex:root.length]
+      componentsSeparatedByString:@"/"];
+  steps = [steps
+      filteredArrayUsingPredicate:[NSPredicate
+                                      predicateWithFormat:@"length > 0"]];
+  check(steps.count > 0, @"Choose a folder inside the disk");
+  id found = nil;
+  NSString *at = [root stringByAppendingPathComponent:steps[0]];
+  id sidebar = findNode(panel, @"AXRole", @"AXOutline", 8);
+  for (id row in attr(sidebar, @"AXRows")) {
+    if (!rowNamed(row, disk, 4))
+      continue;
+    AXUIElementSetAttributeValue((__bridge AXUIElementRef)row,
+                                 kAXSelectedAttribute, kCFBooleanTrue);
+    if ((found = columnItem(panel, 0, at)))
+      break;
+  }
+  check(found != nil, @"Disk or folder is not shown in the save panel");
+  for (NSUInteger i = 0; i < steps.count; i++) {
+    if (i) {
+      at = [at stringByAppendingPathComponent:steps[i]];
+      found = columnItem(panel, i, at);
+      check(found != nil,
+            [NSString stringWithFormat:@"Folder is not shown: %@", steps[i]]);
+    }
+    check(AXUIElementSetAttributeValue(
+              (__bridge AXUIElementRef)found[0], kAXSelectedChildrenAttribute,
+              (__bridge CFArrayRef) @[ found[1] ]) == 0,
+          @"Folder selection refused");
+  }
+  id where = findNode(panel, @"AXIdentifier", @"where popup", 8);
+  NSString *shown = [NSFileManager.defaultManager displayNameAtPath:folder];
+  for (int i = 0; i < 20 && ![attr(where, @"AXValue") isEqual:shown]; i++)
+    usleep(150000);
+  check([attr(where, @"AXValue") isEqual:shown],
+        @"The save panel shows another folder");
+  id name = findNode(panel, @"AXIdentifier", @"saveAsNameTextField", 8),
+     save = findNode(panel, @"AXIdentifier", @"OKButton", 8);
+  check(name && save, @"Save panel controls missing");
+  AXUIElementSetAttributeValue((__bridge AXUIElementRef)name, kAXValueAttribute,
+                               (__bridge CFStringRef)path.lastPathComponent);
+  usleep(200000);
+  check([attr(name, @"AXValue") isEqual:path.lastPathComponent],
+        @"The save panel changed the file name");
+  check(![NSFileManager.defaultManager fileExistsAtPath:path],
+        @"File already exists");
+  AXError error = AXUIElementPerformAction((__bridge AXUIElementRef)save,
+                                           kAXPressAction);
+  check(error == 0 || error == kAXErrorCannotComplete, @"Save refused");
+}
+
 static void operate(NSDictionary *q) {
   if (q[@"launch"]) {
     launchNative(q[@"launch"]);
@@ -176,19 +385,36 @@ static void operate(NSDictionary *q) {
               fabs(app.launchDate.timeIntervalSince1970 -
                    [q[@"birth"] doubleValue]) < 0.001,
           @"App identity changed");
-  if ([op isEqual:@"place"]) {
+  id target = nil;
+  unsigned wid = 0;
+  CGRect r = CGRectZero;
+  if (q[@"nativePath"]) {
+    if ([op isEqual:@"quit"]) {
+      check([app terminate], @"Quit request refused");
+      emit(@{});
+      return;
+    }
+    target = frontWindow(ax);
+    wid = windowID(target);
+    check(wid, @"No app window yet");
+    if ([q[@"follow"] boolValue])
+      bringIn(target, wid, pid, b, &r);
+    else
+      check(wid == [q[@"window"] unsignedIntValue] && onscreen(wid, pid, &r) &&
+                CGRectContainsRect(b, r),
+            @"Another window is active. Take a new snapshot first.");
+  } else if ([op isEqual:@"place"]) {
     NSArray *windows = attr(ax, @"AXWindows");
     check(windows.count == 1, @"Expected one new window");
     id w = windows[0];
-    check(q[@"nativePath"] || [attr(w, @"AXTitle") hasPrefix:q[@"document"]],
+    check([attr(w, @"AXTitle") hasPrefix:q[@"document"]],
           @"Unexpected document");
     CGPoint p = {b.origin.x + 48, b.origin.y + 62};
     CGSize size = {850, 530};
     AXValueRef s = AXValueCreate(kAXValueCGSizeType, &size),
                pos = AXValueCreate(kAXValueCGPointType, &p);
-    if (!q[@"nativePath"])
-      AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute,
-                                   s);
+    AXUIElementSetAttributeValue((__bridge AXUIElementRef)w, kAXSizeAttribute,
+                                 s);
     AXError error = AXUIElementSetAttributeValue((__bridge AXUIElementRef)w,
                                                  kAXPositionAttribute, pos);
     CFRelease(s);
@@ -196,30 +422,33 @@ static void operate(NSDictionary *q) {
     check(error == 0, @"Window move refused");
     usleep(120000);
   }
-  unsigned wid = 0;
-  CGRect r = CGRectZero;
-  for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
-           kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
-    if ([i[@"kCGWindowOwnerPID"] intValue] != pid ||
-        [i[@"kCGWindowLayer"] intValue] != 0)
-      continue;
-    CGRect v;
-    if (!CGRectMakeWithDictionaryRepresentation(
-            (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], &v) ||
-        v.size.width < 20 || v.size.height < 20)
-      continue;
-    check(!wid && CGRectContainsRect(b, v),
-          @"Extra window or window outside GhostDesk");
-    wid = [i[@"kCGWindowNumber"] unsignedIntValue];
-    r = v;
+  if (!target) {
+    for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
+             kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+      if ([i[@"kCGWindowOwnerPID"] intValue] != pid ||
+          [i[@"kCGWindowLayer"] intValue] != 0)
+        continue;
+      CGRect v;
+      if (!CGRectMakeWithDictionaryRepresentation(
+              (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], &v) ||
+          v.size.width < 20 || v.size.height < 20)
+        continue;
+      check(!wid && CGRectContainsRect(b, v),
+            @"Extra window or window outside GhostDesk");
+      wid = [i[@"kCGWindowNumber"] unsignedIntValue];
+      r = v;
+    }
   }
-  check(wid && (!q[@"window"] || wid == [q[@"window"] unsignedIntValue]),
+  check(target || (wid && (!q[@"window"] ||
+                           wid == [q[@"window"] unsignedIntValue])),
         @"Window missing or changed");
   NSMutableDictionary *res = [@{
     @"window" : @(wid),
     @"width" : @(r.size.width),
     @"height" : @(r.size.height)
   } mutableCopy];
+  if (target)
+    res[@"title"] = attr(target, @"AXTitle") ?: @"";
   if (q[@"document"]) {
     NSArray *ws = attr(ax, @"AXWindows");
     check(ws.count == 1 && [attr(ws[0], @"AXTitle") hasPrefix:q[@"document"]],
@@ -234,17 +463,26 @@ static void operate(NSDictionary *q) {
     res[@"selectionLengths"] = lengths;
   }
   if ([op isEqual:@"press"]) {
-    NSArray *windows = attr(ax, @"AXWindows");
-    check(windows.count == 1, @"Expected one window");
+    check(target != nil, @"press supports native apps only");
     NSMutableArray *matches = [NSMutableArray array];
     int budget = 2000;
-    collectButtons(windows[0], q[@"label"], matches, 0, &budget);
+    collectButtons(target, q[@"label"], matches, 0, &budget);
     check(matches.count == 1 && budget >= 0,
           @"Expected one unambiguous button");
     guard(pid);
     check(AXUIElementPerformAction((__bridge AXUIElementRef)matches[0],
                                    kAXPressAction) == 0,
           @"Button press refused");
+  }
+  if ([op isEqual:@"menu"]) {
+    check(target != nil, @"menu supports native apps only");
+    guard(pid);
+    res[@"confirmed"] = @(pressMenu(ax, q[@"path"]));
+  }
+  if ([op isEqual:@"save_as"]) {
+    check(target != nil, @"save_as supports native apps only");
+    guard(pid);
+    savePanel(target, q[@"path"]);
   }
   if ([op isEqual:@"quit"]) {
     check([attr(ax, @"AXWindows") count] == 1,

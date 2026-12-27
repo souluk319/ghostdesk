@@ -10,7 +10,7 @@ import {
 	realpathSync,
 	statSync,
 } from "node:fs";
-import { join, basename, dirname } from "node:path";
+import { join, basename, dirname, isAbsolute } from "node:path";
 import { tmpdir, homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { once } from "node:events";
@@ -93,9 +93,24 @@ function info(op = "status", args = {}) {
 		birth: s.birth,
 	});
 }
-async function retry(fn) {
+// Follow the native app's active window. Remember it, so input is refused if
+// another window takes over after the last snapshot.
+function follow() {
+	const state = info("status", { follow: true });
+	session.window = state.window;
+	return state;
+}
+const running = (pid) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+};
+async function retry(fn, tries = 32) {
 	let last;
-	for (let n = 0; n < 32; n++) {
+	for (let n = 0; n < tries; n++) {
 		try {
 			return await fn();
 		} catch (e) {
@@ -133,7 +148,11 @@ async function start(target) {
 				throw Error("Set nativeApp in your local GhostDesk config");
 			s.nativePath = realpathSync(path);
 			Object.assign(s, mac({ launch: s.nativePath }));
-			s.window = (await retry(() => info("place"))).window;
+			// Large apps such as Cubase need about 20 seconds for a first window.
+			await retry(() => {
+				if (!running(s.pid)) throw Error("App closed while starting");
+				return follow();
+			}, 160);
 		} else if (target === "textedit") {
 			s.document = "GhostDesk-" + randomUUID();
 			const path = join(s.root, s.document + ".txt");
@@ -240,6 +259,16 @@ function release() {
 	}
 	s.display?.stdin.end();
 }
+// True while the app is still open on a display that can show its question.
+async function quitNative(s) {
+	try {
+		info("quit");
+	} catch {
+		return false;
+	}
+	for (let n = 0; n < 50 && running(s.pid); n++) await sleep(200);
+	return running(s.pid);
+}
 export async function stop() {
 	if (webSession) {
 		const result = await webSession.stop();
@@ -248,6 +277,12 @@ export async function stop() {
 	}
 	if (!session) return { stopped: true };
 	const s = session;
+	if (s.nativePath && s.pid && (await quitNative(s)))
+		return {
+			stopped: false,
+			warning:
+				"The app is still open and may be asking about unsaved work. Take a snapshot, answer it, then stop again. If the user took over the app, leave it to them.",
+		};
 	release();
 	for (let n = 0; n < 30; n++) {
 		if (
@@ -464,7 +499,11 @@ export async function execute(op, args) {
 		].includes(op)
 	)
 		throw Error("Start iris or chrome first");
-	const state = info();
+	const native = !!session?.nativePath;
+	const state =
+		native && (op === "status" || op === "snapshot")
+			? await retry(follow, 12)
+			: info();
 	if (op === "status") return state;
 	if (op === "snapshot") {
 		const file = join(session.root, "window.png");
@@ -491,8 +530,29 @@ export async function execute(op, args) {
 		if (op === "press" || args.command)
 			throw Error("Use editor coordinates without Command");
 		await electron(op, args);
-	} else if (op === "drag" || op === "click" || op === "press") info(op, args);
-	else throw Error("This action requires ProductFilm");
+	} else if (native && op === "save_as") {
+		if (!isAbsolute(args.path) || existsSync(args.path))
+			throw Error("Use an absolute path to a new file");
+		const path = join(realpathSync(dirname(args.path)), basename(args.path));
+		info(op, { path });
+		for (let n = 0, size = 0; n < 75; n++) {
+			await sleep(200);
+			const now = existsSync(path) ? statSync(path).size : 0;
+			if (now && now === size) return { saved: path, bytes: now };
+			size = now;
+		}
+		throw Error("No finished file appeared. Take a snapshot before retrying.");
+	} else if (["drag", "click", "press"].includes(op) || (native && op === "menu")) {
+		const sent = info(op, args);
+		// The action itself may open or close a window. Report it, and let the
+		// next snapshot choose the new one.
+		if (native)
+			return {
+				delivered: true,
+				...(op === "menu" ? { confirmed: sent.confirmed } : {}),
+				next: "Take a snapshot to verify and before the next input.",
+			};
+	} else throw Error("This action requires another target");
 	await sleep(280);
 	return { delivered: true, ...info() };
 }

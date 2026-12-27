@@ -98,6 +98,16 @@ const tools = [
 		"Press a single native accessibility button by its exact title or description.",
 		{ label: { type: "string", maxLength: 100 } },
 	),
+	tool(
+		"menu",
+		"Native only. Choose one menu bar command in the background by its exact path, such as File > Export > Selected Tracks... Verify with a snapshot.",
+		{ path: { type: "string", maxLength: 300 } },
+	),
+	tool(
+		"save_as",
+		"Native only. In an open macOS save panel choose the folder and name, save in the background and wait for the file. Absolute path to a new file in an existing visible folder. Never overwrites.",
+		{ path: { type: "string", maxLength: 1024 } },
+	),
 	tool("click", "Click window content. Origin top left. Verify by snapshot.", {
 		...pt,
 		command: cmd,
