@@ -13,6 +13,10 @@ The tests check protocol responses, screenshots, selected lengths and cleanup. I
 
 The two marketplaces package the same plugin folder. When changing version, update both manifests, the MCP initialization response and the Codex cache path together. Reinstall into a fresh client profile for packaging tests.
 
+## Multi-window native app
+
+On macOS 26.7.4, Cubase 16.0.5 was started, given a disposable project copy, and driven only through the stdio server. Startup took 20 to 23 seconds. It followed the Hub, two alerts, the project window, an export dialog and the save panel. menu and save_as exported a selected track to a new 231,897-byte Track Archive. Calls without a save panel, with a missing folder, a relative path, an existing file or an unknown menu item were refused. Mute in the mixer changed on screen. Dragging a mixer fader had no effect. stop kept the display while Cubase asked about unsaved changes, then closed after the answer. A foreground observer saw no change during the 85-second export run. Key presses did not open the save panel's folder field, so save_as uses accessibility only. Only one app, one Mac and column view were tested.
+
 ## Headless web pages
 
 Run `node tests/browser.mjs iris` or `node tests/browser.mjs chrome` on a Mac with the corresponding application installed. The default test uses a disposable local web server. Add `--public` to navigate to the Python documentation. Set GHOSTDESK_SHOTS to an existing private folder to inspect the viewport before and after each action.

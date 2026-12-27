@@ -81,7 +81,7 @@ On our test Mac dragging from (11, 40) to (143, 40) selected 17 characters. Use 
 | --- | --- | --- |
 | iris, chrome | Headless page at 1280 × 800. Use snapshot before acting on a new document. | Scratch browser only. No personal session. Iris has a dedicated panel mode. |
 | textedit | Opens a generated text document in the system TextEdit app and targets the new window. | Refuses an existing TextEdit session. Command-drag works for background selection. |
-| native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Test single-window apps only. Apps can ignore input, activate or restore windows. |
+| native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Follows the active window of a multi-window app, also behind a full-screen app. Apps can ignore input, activate or restore windows. |
 | productfilm | Launches /Applications/ProductFilm.app with a temporary profile, mock keychain, background mode and a loopback debugging port. | Requires a build supporting these flags and the editor layout tested here. Scratch changes are discarded. |
 
 The scratch browser targets, textedit and productfilm need no configuration file. For native testing or media fixtures create **~/.config/ghostdesk/config.json** yourself. Both keys are optional.
@@ -108,6 +108,8 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | tabs, select_tab | List short titles, origins and IDs, then pass id. A link opening a child tab leaves the original selected. |
 | key | Browser only. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |
 | press | label of one native button |
+| menu | Native only. path of one menu bar command, such as `File > Export > Selected Tracks...` |
+| save_as | Native only. path of a new file for an open macOS save panel in column view. Hidden folders are not reachable. Never overwrites |
 | click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. Desktop targets exclude the top 32 points. Browser coordinates start at (0, 0) in the viewport. |
 | type, scroll | Browser or ProductFilm text, or x, y and delta (positive down) |
 | drop, choose | ProductFilm x, y and file basename. choose intercepts an HTML file request. |
