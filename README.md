@@ -44,7 +44,7 @@ For clients without marketplace support, clone the repository and configure this
 
 ## Browser sessions on macOS
 
-For public browsing, install Iris.app, Iris Lens.app or Google Chrome.app under ~/Applications or /Applications. Try this request in a client with the updated plugin loaded.
+For public browsing, install Lensbow.app, Iris.app, Iris Lens.app or Google Chrome.app under ~/Applications or /Applications. Try this request in a client with the updated plugin loaded.
 
 > Use GhostDesk. Run doctor and start iris. Navigate to https://docs.python.org/3/ and take a snapshot. Open a second tab for the Python tutorial and inspect it. Select the first tab by ID, show me its screenshot and always stop.
 

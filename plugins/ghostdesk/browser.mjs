@@ -4,20 +4,28 @@ import { openPanel, irisBase } from "./panel.mjs";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { StringDecoder } from "node:string_decoder";
 
 export function executable(target) {
 	if (process.platform !== "darwin") return;
-	const names = target === "iris" ? ["Iris", "Iris Lens"] : ["Google Chrome"];
+	// A build that is not installed, for checking it before it is.
+	const build = target === "iris" && process.env.GHOSTDESK_IRIS_APP;
+	if (build) {
+		const file = join(build, "Contents/MacOS", basename(build, ".app"));
+		return existsSync(file) ? file : undefined;
+	}
+	// Iris is called Lensbow since December 2026.
+	const names =
+		target === "iris" ? ["Lensbow", "Iris", "Iris Lens"] : ["Google Chrome"];
 	for (const base of [join(homedir(), "Applications"), "/Applications"]) {
 		for (const name of names) {
 			const file = join(
 				base,
 				name + ".app",
 				"Contents/MacOS",
-				target === "iris" ? "Iris" : name,
+				name === "Iris Lens" ? "Iris" : name,
 			);
 			if (existsSync(file)) return file;
 		}
