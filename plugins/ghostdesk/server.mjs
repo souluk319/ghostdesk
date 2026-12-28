@@ -208,7 +208,7 @@ async function rpc({ id, method, params = {} }) {
 				? params.protocolVersion
 				: versions[0],
 			capabilities: { tools: {} },
-			serverInfo: { name: "ghostdesk", version: "0.5.0" },
+			serverInfo: { name: "ghostdesk", version: "0.5.1" },
 		};
 	} else if (method === "ping") result = {};
 	else if (method === "resources/list") result = { resources: [] };

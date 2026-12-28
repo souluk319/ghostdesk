@@ -1,6 +1,6 @@
 {
   "name": "ghostdesk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Test macOS apps on a temporary display with targeted input.",
   "author": {
     "name": "souluk319"
