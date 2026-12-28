@@ -111,7 +111,7 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | windows, select_window | Native only. List windows with IDs, floating plug-in windows included, then pass window. 0 follows the active window again. |
 | press | label of one native button |
 | open_file | Native only. path of a document to open in the app, in the background |
-| view | Desktop targets. show = true opens a live view of the virtual display in a window on your own screen, false closes it. It only shows; you can close it at any time. |
+| view | Desktop targets. show = true opens a live view of the virtual display in a window on your own screen, false closes it. You can click, right-click, drag, scroll and type in it, make it full screen, and use the app's menus from the menu bar. While you work, and until it has looked again, the agent's input is refused. Close it at any time. |
 | menu | Native only. path of one menu bar command, such as `File > Export > Selected Tracks...` |
 | save_as | Native only. path of a new file for an open macOS save panel in column view. Hidden folders are not reachable. Never overwrites |
 | click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. click takes count 2 for a native double-click. Desktop targets exclude the top 32 points. Browser coordinates start at (0, 0) in the viewport. |

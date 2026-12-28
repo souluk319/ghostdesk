@@ -101,8 +101,32 @@ try {
 	await call("view", { show: true });
 	await sleep(1500);
 	if (process.env.GHOSTDESK_SHOTS)
-		execFileSync(join(root, "observer"), ["--shot", "GhostDesk", join(process.env.GHOSTDESK_SHOTS, "viewer.png")]);
+		execFileSync(join(root, "observer"), ["--shot", "Ghost Desk", join(process.env.GHOSTDESK_SHOTS, "viewer.png")]);
+	// The user works in the view window. Windows start at (10, 32).
+	const act = (...a) => execFileSync(join(root, "observer"), ["--act", ...a.map(String)]);
+	const count = (line) => log().split(line + "\n").length - 1;
+	let before = count("plugin down 1");
+	const pad = 32 + plugin.height - 100;
+	act("mouse", 160, pad, pad - 40);
+	await sleep(300);
+	assert.equal(count("plugin down 1"), before + 1, "click in the view");
+	await received("plugin up -90");
+	before = count("plugin key 125");
+	act("key", 125, 0, 0);
+	await sleep(300);
+	assert.equal(count("plugin key 125"), before + 1, "key in the view");
+	// The agent waits for the user, then has to look again.
+	await call("click", { x: 150, y: plugin.height - 100 }, true);
+	assert.equal((await call("snapshot")).userActive, true);
+	await sleep(3100);
+	await call("click", { x: 150, y: plugin.height - 100 }, true);
+	assert.equal((await call("snapshot")).userActive, undefined);
 	await call("click", { x: 150, y: plugin.height - 100 });
+	// A window that is drawn, next to the panel.
+	before = count("main down 1");
+	act("mouse", 160, 32 + main.height - 40, 32 + main.height - 40);
+	await sleep(300);
+	assert.equal(count("main down 1"), before + 1, "click in the main window");
 	await call("view", { show: false });
 	assert.ok((await call("stop")).stopped);
 } finally {
