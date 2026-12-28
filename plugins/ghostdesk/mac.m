@@ -1,5 +1,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
 @interface NSObject (VD)
 - (id)initWithDescriptor:(id)x;
 - (id)initWithWidth:(unsigned)w height:(unsigned)h refreshRate:(double)r;
@@ -123,6 +125,7 @@ static void display(unsigned width, unsigned height) {
   });
   [[NSRunLoop currentRunLoop] run];
 }
+static NSDictionary *undrawnPanel(pid_t pid, unsigned wid);
 static CGRect area(unsigned displayID) {
   check(displayID && CGDisplayIsActive(displayID) &&
             !CGDisplayIsInMirrorSet(displayID) &&
@@ -144,6 +147,175 @@ static void guard(pid_t pid) {
           NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !=
               pid,
       @"Target missing or foreground");
+}
+// A window on the user's own screen that shows the virtual display live. It only
+// shows. If the agent works in a panel the app stopped drawing, that panel is put
+// back in its place, so the user sees what the agent sees.
+@interface Viewer
+    : NSObject <NSApplicationDelegate, NSWindowDelegate, SCStreamOutput>
+@property unsigned did;
+@property pid_t pid;
+@property unsigned pick;
+@property NSWindow *window;
+@property CALayer *screen;
+@property SCStream *stream;
+@property NSMutableDictionary<NSNumber *, CALayer *> *panels;
+@end
+@implementation Viewer
+- (void)windowWillClose:(NSNotification *)n {
+  exit(0);
+}
+- (void)stream:(SCStream *)st
+    didOutputSampleBuffer:(CMSampleBufferRef)buffer
+                   ofType:(SCStreamOutputType)type {
+  CVImageBufferRef image = CMSampleBufferGetImageBuffer(buffer);
+  id surface =
+      image ? (__bridge id)CVPixelBufferGetIOSurface(image) : nil;
+  if (surface)
+    [self draw:^{
+      self.screen.contents = surface;
+    }];
+}
+- (void)draw:(void (^)(void))change {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    change();
+    [CATransaction commit];
+  });
+}
+- (void)refresh {
+  [SCShareableContent
+      getShareableContentExcludingDesktopWindows:YES
+                             onScreenWindowsOnly:NO
+                               completionHandler:^(SCShareableContent *all,
+                                                   NSError *e) {
+                                 [self showPanels:all];
+                                 dispatch_after(
+                                     dispatch_time(0, 300 * NSEC_PER_MSEC),
+                                     dispatch_get_global_queue(0, 0), ^{
+                                       [self refresh];
+                                     });
+                               }];
+}
+- (void)showPanels:(SCShareableContent *)all {
+  CGRect b = CGDisplayBounds(self.did);
+  NSMutableSet *shown = [NSMutableSet set];
+  for (SCWindow *w in all.windows) {
+    NSNumber *key = @(w.windowID);
+    if (w.windowID != self.pick || !undrawnPanel(self.pid, self.pick))
+      continue;
+    [shown addObject:key];
+    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+    cfg.width = w.frame.size.width;
+    cfg.height = w.frame.size.height;
+    cfg.showsCursor = NO;
+    cfg.ignoreShadowsSingleWindow = YES;
+    [SCScreenshotManager
+        captureImageWithFilter:[[SCContentFilter alloc]
+                                          initWithDesktopIndependentWindow:w]
+                        configuration:cfg
+                    completionHandler:^(CGImageRef image, NSError *e) {
+                      if (!image)
+                        return;
+                      id picture = (__bridge id)image;
+                      [self draw:^{
+                        CALayer *l = self.panels[key];
+                        if (!l) {
+                          l = self.panels[key] = [CALayer layer];
+                          [self.screen addSublayer:l];
+                        }
+                        double k = self.screen.bounds.size.width / b.size.width;
+                        CGRect f = w.frame;
+                        if (!CGRectIntersectsRect(b, f))
+                          f.origin = CGPointMake(b.origin.x + 10,
+                                                 b.origin.y + 32);
+                        l.frame = CGRectMake(
+                            (f.origin.x - b.origin.x) * k,
+                            (CGRectGetMaxY(b) - CGRectGetMaxY(f)) * k,
+                            f.size.width * k, f.size.height * k);
+                        l.contents = picture;
+                      }];
+                    }];
+  }
+  [self draw:^{
+    for (NSNumber *key in self.panels.allKeys)
+      if (![shown containsObject:key]) {
+        [self.panels[key] removeFromSuperlayer];
+        [self.panels removeObjectForKey:key];
+      }
+  }];
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  CGRect b = CGDisplayBounds(self.did);
+  NSRect area = NSScreen.screens[0].visibleFrame;
+  double width = MIN(960, area.size.width * 0.6),
+         height = width * b.size.height / b.size.width;
+  self.panels = [NSMutableDictionary dictionary];
+  self.window = [[NSWindow alloc]
+      initWithContentRect:NSMakeRect(NSMaxX(area) - width - 20,
+                                     NSMinY(area) + 20, width, height)
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                          NSWindowStyleMaskMiniaturizable |
+                          NSWindowStyleMaskResizable
+                  backing:NSBackingStoreBuffered
+                    defer:NO];
+  self.window.title = @"GhostDesk";
+  self.window.contentAspectRatio = b.size;
+  self.window.releasedWhenClosed = NO;
+  self.window.delegate = self;
+  self.window.contentView.wantsLayer = YES;
+  self.screen = self.window.contentView.layer;
+  self.screen.backgroundColor = NSColor.blackColor.CGColor;
+  self.screen.contentsGravity = kCAGravityResizeAspect;
+  // Show it without taking the keyboard from the app in front.
+  [self.window orderFrontRegardless];
+  [SCShareableContent getShareableContentWithCompletionHandler:^(
+                          SCShareableContent *all, NSError *e) {
+    SCDisplay *display = nil;
+    for (SCDisplay *d in all.displays)
+      if (d.displayID == self.did)
+        display = d;
+    check(display != nil, @"Virtual display missing");
+    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+    cfg.width = display.width;
+    cfg.height = display.height;
+    cfg.minimumFrameInterval = CMTimeMake(1, 30);
+    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+    self.stream = [[SCStream alloc]
+        initWithFilter:[[SCContentFilter alloc] initWithDisplay:display
+                                               excludingWindows:@[]]
+         configuration:cfg
+              delegate:nil];
+    [self.stream addStreamOutput:self
+                            type:SCStreamOutputTypeScreen
+              sampleHandlerQueue:dispatch_get_global_queue(0, 0)
+                           error:nil];
+    [self.stream startCaptureWithCompletionHandler:^(NSError *failed) {
+      check(!failed, @"Cannot capture the virtual display");
+      emit(@{@"viewing" : @YES});
+    }];
+    if (self.pid)
+      [self refresh];
+  }];
+}
+@end
+static void view(NSDictionary *q) {
+  Viewer *v = [Viewer new];
+  v.did = [q[@"view"] unsignedIntValue];
+  v.pid = [q[@"pid"] intValue];
+  v.pick = [q[@"pick"] unsignedIntValue];
+  area(v.did);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    unsigned pick = 0;
+    while (scanf("%u", &pick) == 1)
+      v.pick = pick;
+    exit(0);
+  });
+  NSApplication *app = NSApplication.sharedApplication;
+  app.activationPolicy = NSApplicationActivationPolicyRegular;
+  app.delegate = v;
+  [app run];
 }
 static void attachNative(NSString *path) {
   NSString *bundle =
@@ -226,11 +398,12 @@ static BOOL normalWindow(unsigned wid) {
 }
 static CGRect windowRect(unsigned wid) {
   CGRect r = CGRectNull;
-  NSArray *info = CFBridgingRelease(
-      CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid));
-  if (info.count == 1)
-    CGRectMakeWithDictionaryRepresentation(
-        (__bridge CFDictionaryRef)info[0][@"kCGWindowBounds"], &r);
+  // The full list also has windows that are not drawn right now.
+  for (NSDictionary *i in CFBridgingRelease(
+           CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID)))
+    if ([i[@"kCGWindowNumber"] unsignedIntValue] == wid)
+      CGRectMakeWithDictionaryRepresentation(
+          (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], &r);
   return r;
 }
 // After its last dialog closes, an app on another Space can report no window at
@@ -298,6 +471,31 @@ static NSArray *allWindows(id ax) {
     }
   return found;
 }
+// An app in the background can stop drawing its floating panels, such as plug-in
+// windows, and drop them from its window list. They still take input and can
+// still be captured. A panel that was closed can linger here too.
+static NSArray *undrawnPanels(pid_t pid) {
+  NSMutableArray *found = [NSMutableArray array];
+  for (NSDictionary *i in CFBridgingRelease(
+           CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+    int layer = [i[@"kCGWindowLayer"] intValue];
+    CGRect r;
+    if ([i[@"kCGWindowOwnerPID"] intValue] == pid && layer > 0 && layer < 20 &&
+        ![i[@"kCGWindowIsOnscreen"] boolValue] &&
+        [i[@"kCGWindowName"] length] > 0 &&
+        CGRectMakeWithDictionaryRepresentation(
+            (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], &r) &&
+        r.size.height > 60)
+      [found addObject:i];
+  }
+  return found;
+}
+static NSDictionary *undrawnPanel(pid_t pid, unsigned wid) {
+  for (NSDictionary *i in undrawnPanels(pid))
+    if ([i[@"kCGWindowNumber"] unsignedIntValue] == wid)
+      return i;
+  return nil;
+}
 static id pickedWindow(id ax, unsigned wid) {
   for (id w in allWindows(ax))
     if (windowID(w) == wid)
@@ -311,7 +509,15 @@ static BOOL onscreen(unsigned wid, pid_t pid, CGRect *r) {
         [i[@"kCGWindowOwnerPID"] intValue] == pid)
       return CGRectMakeWithDictionaryRepresentation(
           (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], r);
-  return NO;
+  if (!undrawnPanel(pid, wid))
+    return NO;
+  *r = windowRect(wid);
+  return YES;
+}
+// On the virtual display, or an undrawn panel, which nobody sees anywhere.
+static BOOL usable(unsigned wid, pid_t pid, CGRect b, CGRect *r) {
+  return onscreen(wid, pid, r) &&
+         (CGRectContainsRect(b, *r) || undrawnPanel(pid, wid));
 }
 static void setFrame(id w, CGPoint p, CGSize size) {
   AXValueRef pos = AXValueCreate(kAXValueCGPointType, &p),
@@ -326,7 +532,7 @@ static void setFrame(id w, CGPoint p, CGSize size) {
 // Returns the earlier frame if it moved, so an attached app can be put back.
 static NSDictionary *bringIn(id w, unsigned wid, pid_t pid, CGRect b,
                              CGRect *r) {
-  if (onscreen(wid, pid, r) && CGRectContainsRect(b, *r))
+  if (usable(wid, pid, b, r))
     return nil;
   CGPoint from = CGPointZero;
   CGSize was = CGSizeZero;
@@ -603,9 +809,37 @@ static void savePanel(id panel, NSString *path) {
   check(error == 0 || error == kAXErrorCannotComplete, @"Save refused");
 }
 
+// Move every window over while the app is hidden, then show it.
+static void reveal(NSRunningApplication *app, id ax, CGRect b) {
+  NSArray *windows = attr(ax, @"AXWindows");
+  check(windows.count > 0, @"No app window yet");
+  for (id w in windows) {
+    CGSize size = CGSizeZero;
+    id s = attr(w, @"AXSize");
+    if (s)
+      AXValueGetValue((__bridge AXValueRef)s, kAXValueCGSizeType, &size);
+    CGPoint p = {b.origin.x + 10, b.origin.y + 32};
+    // Moving first lets the window take the size of its new display.
+    setFrame(w, p,
+             CGSizeMake(MIN(size.width, b.size.width - 20),
+                        MIN(size.height, b.size.height - 45)));
+    id now = attr(w, @"AXPosition");
+    CGPoint at = CGPointZero;
+    if (now)
+      AXValueGetValue((__bridge AXValueRef)now, kAXValueCGPointType, &at);
+    check(CGRectContainsPoint(b, at), @"A window did not move, still hidden");
+  }
+  [app unhide];
+  usleep(200000);
+}
+
 static void operate(NSDictionary *q) {
   if (q[@"attach"]) {
     attachNative(q[@"attach"]);
+    return;
+  }
+  if (q[@"view"]) {
+    view(q);
     return;
   }
   if (q[@"launch"]) {
@@ -661,6 +895,8 @@ static void operate(NSDictionary *q) {
       return;
     }
     if ([op isEqual:@"windows"]) {
+      AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)ax, 1);
+      check(attr(ax, @"AXRole") != nil, @"The app is busy. Try again.");
       NSMutableArray *list = [NSMutableArray array];
       for (id w in allWindows(ax)) {
         CGRect f = windowRect(windowID(w));
@@ -671,28 +907,26 @@ static void operate(NSDictionary *q) {
           @"height" : @(f.size.height)
         }];
       }
+      NSArray *known = [list valueForKey:@"window"];
+      for (NSDictionary *i in undrawnPanels(pid))
+        if (![known containsObject:i[@"kCGWindowNumber"]])
+          [list addObject:@{
+            @"window" : i[@"kCGWindowNumber"],
+            @"title" : i[@"kCGWindowName"],
+            @"width" : i[@"kCGWindowBounds"][@"Width"],
+            @"height" : i[@"kCGWindowBounds"][@"Height"],
+            @"drawn" : @NO
+          }];
       emit(@{@"windows" : list});
       return;
     }
-    if ([op isEqual:@"reveal"]) {
-      // Move every window over while the app is hidden, then show it.
-      NSArray *windows = attr(ax, @"AXWindows");
-      check(windows.count > 0, @"No app window yet");
-      CGPoint p = {b.origin.x + 10, b.origin.y + 32};
-      for (id w in windows) {
-        AXValueRef pos = AXValueCreate(kAXValueCGPointType, &p);
-        AXUIElementSetAttributeValue((__bridge AXUIElementRef)w,
-                                     kAXPositionAttribute, pos);
-        CFRelease(pos);
-      }
-      usleep(200000);
-      [app unhide];
-      emit(@{});
-      return;
-    }
+    if (app.hidden && [q[@"follow"] boolValue] && ![q[@"attached"] boolValue])
+      reveal(app, ax, b);
     unsigned pick = [q[@"pick"] unsignedIntValue];
     target = pick ? pickedWindow(ax, pick) : frontWindow(ax, pid);
     wid = windowID(target);
+    if (pick && !target && undrawnPanel(pid, pick))
+      wid = pick;
     check(wid, pick ? @"The selected window is closed. Call windows."
                     : @"No app window yet");
     if ([q[@"follow"] boolValue])
@@ -702,8 +936,7 @@ static void operate(NSDictionary *q) {
       check(!q[@"window"] || wid == [q[@"window"] unsignedIntValue],
             @"Another window is active. Check status first.");
     else
-      check(wid == [q[@"window"] unsignedIntValue] && onscreen(wid, pid, &r) &&
-                CGRectContainsRect(b, r),
+      check(wid == [q[@"window"] unsignedIntValue] && usable(wid, pid, b, &r),
             @"Another window is active. Take a new snapshot first.");
   } else if ([op isEqual:@"place"]) {
     NSArray *windows = attr(ax, @"AXWindows");
@@ -724,7 +957,7 @@ static void operate(NSDictionary *q) {
     check(error == 0, @"Window move refused");
     usleep(120000);
   }
-  if (!target) {
+  if (!wid) {
     for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
              kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
       if ([i[@"kCGWindowOwnerPID"] intValue] != pid ||
@@ -741,7 +974,7 @@ static void operate(NSDictionary *q) {
       r = v;
     }
   }
-  check(target || (wid && (!q[@"window"] ||
+  check(target || (wid && (!q[@"window"] || [q[@"follow"] boolValue] ||
                            wid == [q[@"window"] unsignedIntValue])),
         @"Window missing or changed");
   NSMutableDictionary *res = [@{
@@ -749,8 +982,9 @@ static void operate(NSDictionary *q) {
     @"width" : @(r.size.width),
     @"height" : @(r.size.height)
   } mutableCopy];
-  if (target)
-    res[@"title"] = attr(target, @"AXTitle") ?: @"";
+  if (q[@"nativePath"])
+    res[@"title"] =
+        attr(target, @"AXTitle") ?: undrawnPanel(pid, wid)[@"kCGWindowName"] ?: @"";
   if (moved)
     res[@"moved"] = moved;
   if (q[@"document"]) {
@@ -774,9 +1008,13 @@ static void operate(NSDictionary *q) {
     check(matches.count == 1 && budget >= 0,
           @"Expected one unambiguous button");
     guard(pid);
-    check(AXUIElementPerformAction((__bridge AXUIElementRef)matches[0],
-                                   kAXPressAction) == 0,
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)matches[0], 2);
+    AXError error = AXUIElementPerformAction(
+        (__bridge AXUIElementRef)matches[0], kAXPressAction);
+    // A button that opens a window can hold its reply until that is done.
+    check(error == 0 || error == kAXErrorCannotComplete,
           @"Button press refused");
+    res[@"confirmed"] = @(error == 0);
   }
   if ([op isEqual:@"menu"]) {
     check(target != nil, @"menu supports native apps only");
@@ -801,7 +1039,7 @@ static void operate(NSDictionary *q) {
                [q[@"delta"] intValue]);
   }
   if ([op isEqual:@"type"] || [op isEqual:@"key"]) {
-    check(target != nil, @"Native apps only");
+    check(q[@"nativePath"] != nil, @"Native apps only");
     guard(pid);
     check(![attr(attr(ax, @"AXFocusedUIElement"), @"AXSubrole")
               isEqual:@"AXSecureTextField"],
@@ -809,6 +1047,23 @@ static void operate(NSDictionary *q) {
     if (q[@"code"])
       postKey(pid, [q[@"code"] intValue], nil);
     NSString *text = q[@"text"];
+    // A field that opens on a click takes a moment. Text sent before that is
+    // lost, or runs as the app's shortcuts.
+    if (text) {
+      NSArray *roles = @[ @"AXTextField", @"AXTextArea", @"AXComboBox" ];
+      BOOL field = NO;
+      for (int i = 0; i < 20 && !field; i++) {
+        field = [roles
+            containsObject:attr(attr(ax, @"AXFocusedUIElement"), @"AXRole")
+                               ?: @""];
+        if (!field)
+          usleep(50000);
+      }
+      check(![attr(attr(ax, @"AXFocusedUIElement"), @"AXSubrole")
+                isEqual:@"AXSecureTextField"],
+            @"Password fields are not allowed");
+      res[@"textField"] = @(field);
+    }
     for (NSUInteger i = 0; i < text.length;) {
       NSRange c = [text rangeOfComposedCharacterSequenceAtIndex:i];
       check(c.length <= 20, @"Unsupported character");

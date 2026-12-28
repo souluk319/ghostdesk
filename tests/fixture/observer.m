@@ -4,6 +4,17 @@
 #import <poll.h>
 int main(int argc, char **argv) {
   @autoreleasepool {
+    if (argc == 4) {
+      // --shot TITLE FILE: capture the window with this title.
+      for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(
+               kCGWindowListOptionAll, kCGNullWindowID)))
+        if ([w[@"kCGWindowName"] isEqual:@(argv[2])] &&
+            [w[@"kCGWindowLayer"] intValue] == 0) {
+          execl("/usr/sbin/screencapture", "screencapture", "-x", "-o", "-l",
+                [w[@"kCGWindowNumber"] stringValue].UTF8String, argv[3], NULL);
+        }
+      return 1;
+    }
     CGRect screen = CGDisplayBounds(CGMainDisplayID());
     NSMutableDictionary *seen = [NSMutableDictionary dictionary];
     NSMutableSet *front = [NSMutableSet set];

@@ -49,7 +49,7 @@ async function call(name, args = {}, fail = false) {
 	console.log(name, JSON.stringify(args), msg.slice(0, 200));
 	if (process.env.GHOSTDESK_SHOTS && result.content[1])
 		writeFileSync(join(process.env.GHOSTDESK_SHOTS, `native-${id}.png`), Buffer.from(result.content[1].data, "base64"));
-	assert.equal(!!result.isError, fail, msg);
+	if (fail !== null) assert.equal(!!result.isError, fail, msg);
 	return result.isError ? {} : JSON.parse(msg);
 }
 const log = () => readFileSync(app + ".log", "utf8");
@@ -95,7 +95,15 @@ try {
 	const late = (await call("windows")).windows.find((w) => w.title === "late");
 	await call("select_window", { window: late.window });
 	await call("snapshot");
-	await call("select_window", { window: 0 });
+	await call("select_window", { window: plugin.window });
+	await call("snapshot");
+	await call("view", { show: true });
+	await call("view", { show: true });
+	await sleep(1500);
+	if (process.env.GHOSTDESK_SHOTS)
+		execFileSync(join(root, "observer"), ["--shot", "GhostDesk", join(process.env.GHOSTDESK_SHOTS, "viewer.png")]);
+	await call("click", { x: 150, y: plugin.height - 100 });
+	await call("view", { show: false });
 	assert.ok((await call("stop")).stopped);
 } finally {
 	p.stdin.end();

@@ -47,6 +47,14 @@ function mac(arg) {
 			"Cocoa",
 			"-framework",
 			"ApplicationServices",
+			"-framework",
+			"ScreenCaptureKit",
+			"-framework",
+			"QuartzCore",
+			"-framework",
+			"CoreMedia",
+			"-framework",
+			"CoreVideo",
 			join(import.meta.dirname, "mac.m"),
 			"-o",
 			bin,
@@ -58,14 +66,19 @@ function mac(arg) {
 	);
 }
 function display(kind) {
+	return helperChild("display", kind);
+}
+// A helper that runs until its stdin closes. Resolves with its first line.
+function helperChild(slot, arg) {
 	return new Promise((resolve, reject) => {
-		const child = spawn(helper, [kind], {
+		const child = spawn(helper, [arg], {
 			stdio: ["pipe", "pipe", "pipe"],
 		});
-		session.display = child;
+		session[slot] = child;
+		child.stdin.on("error", () => {});
 		let data = "",
 			err = "";
-		const timer = setTimeout(() => reject(Error("Display timeout")), 5500);
+		const timer = setTimeout(() => reject(Error("Display helper timeout")), 8000);
 		child.on("error", reject);
 		child.stderr.on("data", (b) => (err += b));
 		child.once("exit", () => {
@@ -106,7 +119,10 @@ function info(op = "status", args = {}) {
 // Follow the native app's active window. Remember it, so input is refused if
 // another window takes over after the last snapshot.
 function follow() {
-	const { moved, ...state } = info("status", { follow: true });
+	const { moved, ...state } = info("status", {
+		follow: true,
+		attached: session.attached,
+	});
 	if (moved && !session.moved.some((m) => m.window === moved.window))
 		session.moved.push(moved);
 	session.window = state.window;
@@ -181,7 +197,6 @@ async function start(target) {
 			// Large apps such as Cubase need about 20 seconds for a first window.
 			await retry(() => {
 				if (!running(s.pid)) throw Error("App closed while starting");
-				info("reveal");
 				return follow();
 			}, 160);
 			s.display.stdin.write(s.pid + "\n");
@@ -291,6 +306,7 @@ function release() {
 			/* Never close an unrecognized window. */
 		}
 	}
+	s.viewer?.stdin.end();
 	s.display?.stdin.end();
 }
 // True while the app is still open on a display that can show its question.
@@ -537,13 +553,38 @@ export async function execute(op, args) {
 	)
 		throw Error("Start iris or chrome first");
 	const native = !!session?.nativePath;
-	if (["windows", "select_window", "key"].includes(op) && !native)
+	if (op === "view") {
+		if (!session?.screen) throw Error("Start a desktop target first");
+		const open = session.viewer?.exitCode === null && !session.viewer.signalCode;
+		if (args.show && !open)
+			await helperChild(
+				"viewer",
+				JSON.stringify({
+					view: session.screen.id,
+					pid: session.pid,
+					pick: session.pick,
+				}),
+			);
+		else if (!args.show && open) session.viewer.stdin.end();
+		return { viewing: args.show };
+	}
+	if (["windows", "select_window", "open_file", "key"].includes(op) && !native)
 		throw Error("Start a native app first");
 	if (op === "windows") return info(op);
+	if (op === "open_file") {
+		if (session.attached) throw Error("Use native, not native_running");
+		if (!isAbsolute(args.path) || !statSync(args.path).isFile())
+			throw Error("Use an absolute path to an existing file");
+		run("/usr/bin/open", ["-g", "-a", session.nativePath, args.path]);
+		session.pick = undefined;
+		return { opening: args.path, next: "Call windows until the document is listed, then take a snapshot." };
+	}
 	if (op === "select_window") {
 		if (args.window && !info("windows").windows.some((w) => w.window === args.window))
 			throw Error("Unknown window. Call windows.");
 		session.pick = args.window || undefined;
+		if (session.viewer?.exitCode === null)
+			session.viewer.stdin.write(args.window + "\n");
 		return { selected: args.window || "active", next: "Take a snapshot." };
 	}
 	const state =
@@ -602,7 +643,8 @@ export async function execute(op, args) {
 		if (native)
 			return {
 				delivered: true,
-				...(op === "menu" ? { confirmed: sent.confirmed } : {}),
+				...("confirmed" in sent ? { confirmed: sent.confirmed } : {}),
+				...("textField" in sent ? { textField: sent.textField } : {}),
 				next: "Take a snapshot to verify and before the next input.",
 			};
 	} else throw Error("This action requires another target");

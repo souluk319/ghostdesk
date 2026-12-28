@@ -1,6 +1,6 @@
 # GhostDesk
 
-Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 28 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
+Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 30 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
 
 **Experimental macOS preview · MIT · [한국어 안내](README.ko.md)**
 
@@ -110,10 +110,12 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | key | Browser or native. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |
 | windows, select_window | Native only. List windows with IDs, floating plug-in windows included, then pass window. 0 follows the active window again. |
 | press | label of one native button |
+| open_file | Native only. path of a document to open in the app, in the background |
+| view | Desktop targets. show = true opens a live view of the virtual display in a window on your own screen, false closes it. It only shows; you can close it at any time. |
 | menu | Native only. path of one menu bar command, such as `File > Export > Selected Tracks...` |
 | save_as | Native only. path of a new file for an open macOS save panel in column view. Hidden folders are not reachable. Never overwrites |
 | click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. click takes count 2 for a native double-click. Desktop targets exclude the top 32 points. Browser coordinates start at (0, 0) in the viewport. |
-| type, scroll | Browser, ProductFilm or native text (native password fields are refused), or x, y and delta (positive down) |
+| type, scroll | Browser, ProductFilm or native text (native password fields are refused; textField in the reply says if a text field had the focus), or x, y and delta (positive down) |
 | drop, choose | ProductFilm x, y and file basename. choose intercepts an HTML file request. |
 
 **Check the result.** A delivery acknowledgement cannot prove a visible change. Native Open/Save dialogs, keyboard shortcuts with modifiers, simultaneous users and multiple virtual displays are outside this preview.

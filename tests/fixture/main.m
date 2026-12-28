@@ -105,7 +105,8 @@ static void note(NSString *s) {
                   backing:2
                     defer:NO];
   p.floatingPanel = YES;
-  p.hidesOnDeactivate = NO;
+  // Not drawn while the app is in the background, like Cubase plug-in windows.
+  p.hidesOnDeactivate = YES;
   [self fill:p name:@"plugin"];
   [p orderFront:nil];
 }
