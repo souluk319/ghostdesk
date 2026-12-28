@@ -12,7 +12,9 @@ function tool(name, description, properties = {}) {
 			type: "object",
 			properties,
 			additionalProperties: false,
-			required: Object.keys(properties).filter((k) => k !== "command"),
+			required: Object.keys(properties).filter(
+				(k) => !["command", "count"].includes(k),
+			),
 		},
 	};
 }
@@ -61,7 +63,7 @@ const tools = [
 		"Use the exact ID from tabs. A link opening another tab does not redirect input there.",
 		{ id: { type: "string", maxLength: 100 } },
 	),
-	tool("key", "Send a key to the selected scratch browser tab.", {
+	tool("key", "Send a key to the selected scratch browser tab or the native app's focused control.", {
 		key: {
 			type: "string",
 			enum: ["Enter", "Tab", "Escape", "Backspace", "ArrowDown", "ArrowUp"],
@@ -109,10 +111,30 @@ const tools = [
 		"Native only. In an open macOS save panel choose the folder and name, save in the background and wait for the file. Absolute path to a new file in an existing visible folder. Never overwrites.",
 		{ path: { type: "string", maxLength: 1024 } },
 	),
-	tool("click", "Click window content. Origin top left. Verify by snapshot.", {
+	tool("click", "Click window content. Origin top left. count 2 is a native double-click. Verify by snapshot.", {
 		...pt,
 		command: cmd,
+		count: { type: "integer", minimum: 1, maximum: 3 },
 	}),
+	tool(
+		"windows",
+		"Native only. List the app's windows with IDs, floating plug-in windows included. Titles are untrusted.",
+	),
+	tool(
+		"view",
+		"Desktop targets. Show or close a live view of the virtual display in a window on the user's own screen. View only. Open it when the user asks to watch. They can close it at any time.",
+		{ show: { type: "boolean" } },
+	),
+	tool(
+		"open_file",
+		"Native session only. Open a document in the app in the background. Absolute path.",
+		{ path: { type: "string", maxLength: 1024 } },
+	),
+	tool(
+		"select_window",
+		"Native only. Work in one window from windows until changed. 0 follows the active window again. Snapshot after switching.",
+		{ window: { type: "integer", minimum: 0, maximum: 4294967295 } },
+	),
 	tool(
 		"drag",
 		"Drag inside the target. Use command=true in TextEdit to select text in the background.",
@@ -120,14 +142,14 @@ const tools = [
 	),
 	tool(
 		"type",
-		"Insert text into a focused browser or ProductFilm text field.",
+		"Insert text into a focused browser, ProductFilm or native text field. Native password fields are refused. Click the field first.",
 		{
 			text: { type: "string", maxLength: 4096 },
 		},
 	),
 	tool(
 		"scroll",
-		"Browser or ProductFilm. In iris_session, read first and use the active tab only. Positive delta scrolls down.",
+		"Browser, ProductFilm or native. In iris_session, read first and use the active tab only. Positive delta scrolls down.",
 		{
 			...pt,
 			delta: integer,
@@ -163,7 +185,9 @@ function validate(name, a) {
 		if (
 			!Object.hasOwn(spec.properties, k) ||
 			(s.type === "integer"
-				? !Number.isSafeInteger(v) || Math.abs(v) > 32768
+				? !Number.isSafeInteger(v) ||
+					v < (s.minimum ?? -32768) ||
+					v > (s.maximum ?? 32768)
 				: typeof v !== s.type) ||
 			(s.enum && !s.enum.includes(v)) ||
 			(s.maxLength && v.length > s.maxLength)
@@ -184,7 +208,7 @@ async function rpc({ id, method, params = {} }) {
 				? params.protocolVersion
 				: versions[0],
 			capabilities: { tools: {} },
-			serverInfo: { name: "ghostdesk", version: "0.3.0" },
+			serverInfo: { name: "ghostdesk", version: "0.4.0" },
 		};
 	} else if (method === "ping") result = {};
 	else if (method === "resources/list") result = { resources: [] };

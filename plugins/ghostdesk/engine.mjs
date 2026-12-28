@@ -26,6 +26,15 @@ const run = (cmd, args) =>
 		maxBuffer: 12 << 20,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
+// macOS virtual key codes
+const keys = {
+	Enter: 36,
+	Tab: 48,
+	Escape: 53,
+	Backspace: 51,
+	ArrowDown: 125,
+	ArrowUp: 126,
+};
 let dir, helper, session, webSession;
 function mac(arg) {
 	if (process.platform !== "darwin") throw Error("macOS required");
@@ -38,6 +47,14 @@ function mac(arg) {
 			"Cocoa",
 			"-framework",
 			"ApplicationServices",
+			"-framework",
+			"ScreenCaptureKit",
+			"-framework",
+			"QuartzCore",
+			"-framework",
+			"CoreMedia",
+			"-framework",
+			"CoreVideo",
 			join(import.meta.dirname, "mac.m"),
 			"-o",
 			bin,
@@ -48,15 +65,20 @@ function mac(arg) {
 		run(helper, [typeof arg === "string" ? arg : JSON.stringify(arg)]),
 	);
 }
-function display() {
+function display(kind) {
+	return helperChild("display", kind);
+}
+// A helper that runs until its stdin closes. Resolves with its first line.
+function helperChild(slot, arg) {
 	return new Promise((resolve, reject) => {
-		const child = spawn(helper, ["display"], {
+		const child = spawn(helper, [arg], {
 			stdio: ["pipe", "pipe", "pipe"],
 		});
-		session.display = child;
+		session[slot] = child;
+		child.stdin.on("error", () => {});
 		let data = "",
 			err = "";
-		const timer = setTimeout(() => reject(Error("Display timeout")), 5500);
+		const timer = setTimeout(() => reject(Error("Display helper timeout")), 8000);
 		child.on("error", reject);
 		child.stderr.on("data", (b) => (err += b));
 		child.once("exit", () => {
@@ -88,6 +110,7 @@ function info(op = "status", args = {}) {
 		display: s.screen.id,
 		pid: s.pid,
 		window: s.window,
+		pick: s.pick,
 		document: s.document,
 		nativePath: s.nativePath,
 		birth: s.birth,
@@ -96,7 +119,10 @@ function info(op = "status", args = {}) {
 // Follow the native app's active window. Remember it, so input is refused if
 // another window takes over after the last snapshot.
 function follow() {
-	const { moved, ...state } = info("status", { follow: true });
+	const { moved, ...state } = info("status", {
+		follow: true,
+		attached: session.attached,
+	});
 	if (moved && !session.moved.some((m) => m.window === moved.window))
 		session.moved.push(moved);
 	session.window = state.window;
@@ -154,7 +180,9 @@ async function start(target) {
 		moved: [],
 	});
 	try {
-		s.screen = await display();
+		s.screen = await display(
+			target.startsWith("native") ? "display-native" : "display",
+		);
 		if (target === "native" || target === "native_running") {
 			const path = config().nativeApp;
 			if (!path?.startsWith("/") || !path.endsWith(".app"))
@@ -171,6 +199,7 @@ async function start(target) {
 				if (!running(s.pid)) throw Error("App closed while starting");
 				return follow();
 			}, 160);
+			s.display.stdin.write(s.pid + "\n");
 		} else if (target === "textedit") {
 			s.document = "GhostDesk-" + randomUUID();
 			const path = join(s.root, s.document + ".txt");
@@ -277,6 +306,7 @@ function release() {
 			/* Never close an unrecognized window. */
 		}
 	}
+	s.viewer?.stdin.end();
 	s.display?.stdin.end();
 }
 // True while the app is still open on a display that can show its question.
@@ -516,7 +546,6 @@ export async function execute(op, args) {
 			"new_tab",
 			"tabs",
 			"select_tab",
-			"key",
 			"iris_read",
 			"iris_click",
 			"iris_panel", "iris_workspace", "compose", "select_option", "list_options",
@@ -524,6 +553,40 @@ export async function execute(op, args) {
 	)
 		throw Error("Start iris or chrome first");
 	const native = !!session?.nativePath;
+	if (op === "view") {
+		if (!session?.screen) throw Error("Start a desktop target first");
+		const open = session.viewer?.exitCode === null && !session.viewer.signalCode;
+		if (args.show && !open)
+			await helperChild(
+				"viewer",
+				JSON.stringify({
+					view: session.screen.id,
+					pid: session.pid,
+					pick: session.pick,
+				}),
+			);
+		else if (!args.show && open) session.viewer.stdin.end();
+		return { viewing: args.show };
+	}
+	if (["windows", "select_window", "open_file", "key"].includes(op) && !native)
+		throw Error("Start a native app first");
+	if (op === "windows") return info(op);
+	if (op === "open_file") {
+		if (session.attached) throw Error("Use native, not native_running");
+		if (!isAbsolute(args.path) || !statSync(args.path).isFile())
+			throw Error("Use an absolute path to an existing file");
+		run("/usr/bin/open", ["-g", "-a", session.nativePath, args.path]);
+		session.pick = undefined;
+		return { opening: args.path, next: "Call windows until the document is listed, then take a snapshot." };
+	}
+	if (op === "select_window") {
+		if (args.window && !info("windows").windows.some((w) => w.window === args.window))
+			throw Error("Unknown window. Call windows.");
+		session.pick = args.window || undefined;
+		if (session.viewer?.exitCode === null)
+			session.viewer.stdin.write(args.window + "\n");
+		return { selected: args.window || "active", next: "Take a snapshot." };
+	}
 	const state =
 		session?.attached && op === "status"
 			? peek()
@@ -570,14 +633,18 @@ export async function execute(op, args) {
 			size = now;
 		}
 		throw Error("No finished file appeared. Take a snapshot before retrying.");
-	} else if (["drag", "click", "press"].includes(op) || (native && op === "menu")) {
-		const sent = info(op, args);
+	} else if (
+		["drag", "click", "press"].includes(op) ||
+		(native && ["menu", "type", "key", "scroll"].includes(op))
+	) {
+		const sent = info(op, op === "key" ? { code: keys[args.key] } : args);
 		// The action itself may open or close a window. Report it, and let the
 		// next snapshot choose the new one.
 		if (native)
 			return {
 				delivered: true,
-				...(op === "menu" ? { confirmed: sent.confirmed } : {}),
+				...("confirmed" in sent ? { confirmed: sent.confirmed } : {}),
+				...("textField" in sent ? { textField: sent.textField } : {}),
 				next: "Take a snapshot to verify and before the next input.",
 			};
 	} else throw Error("This action requires another target");
