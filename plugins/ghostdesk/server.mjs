@@ -122,7 +122,7 @@ const tools = [
 	),
 	tool(
 		"view",
-		"Desktop targets. Show or close a live view of the virtual display in a window on the user's own screen. View only. Open it when the user asks to watch. They can close it at any time.",
+		"Desktop targets. Show or close a live view of the virtual display in a window on the user's own screen. Open it when the user asks to watch or take over. They can click, drag, scroll and type in it, use the app's menus in the menu bar, and close it at any time. While they work, your input is refused: wait, then take a snapshot. userActive in a snapshot means they are still working.",
 		{ show: { type: "boolean" } },
 	),
 	tool(
@@ -208,7 +208,7 @@ async function rpc({ id, method, params = {} }) {
 				? params.protocolVersion
 				: versions[0],
 			capabilities: { tools: {} },
-			serverInfo: { name: "ghostdesk", version: "0.4.0" },
+			serverInfo: { name: "ghostdesk", version: "0.5.0" },
 		};
 	} else if (method === "ping") result = {};
 	else if (method === "resources/list") result = { resources: [] };

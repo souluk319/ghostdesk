@@ -2,6 +2,7 @@ import { linkedIris } from "./session.mjs";
 import { browser, browsers, executable } from "./browser.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import {
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	writeFileSync,
@@ -40,7 +41,14 @@ function mac(arg) {
 	if (process.platform !== "darwin") throw Error("macOS required");
 	if (!helper) {
 		dir ??= mkdtempSync(join(tmpdir(), "ghostdesk-"));
-		const bin = join(dir, "mac");
+		// A bundle, so macOS shows the view window as Ghost Desk.
+		const contents = join(dir, "Ghost Desk.app", "Contents");
+		const bin = join(contents, "MacOS", "Ghost Desk");
+		mkdirSync(dirname(bin), { recursive: true });
+		writeFileSync(
+			join(contents, "Info.plist"),
+			`<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.ghostdesk.view</string><key>CFBundleExecutable</key><string>Ghost Desk</string><key>CFBundleName</key><string>Ghost Desk</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/><key>NSHighResolutionCapable</key><true/></dict></plist>`,
+		);
 		run("/usr/bin/clang", [
 			"-fobjc-arc",
 			"-framework",
@@ -87,9 +95,12 @@ function helperChild(slot, arg) {
 		});
 		child.stdout.on("data", (b) => {
 			data += b;
-			if (data.includes("\n")) {
+			const lines = data.split("\n");
+			data = lines.pop();
+			for (const line of lines.map((l) => JSON.parse(l))) {
+				if (line.user && session) session.userAt = Date.now();
 				clearTimeout(timer);
-				resolve(JSON.parse(data));
+				resolve(line);
 			}
 		});
 	});
@@ -553,6 +564,13 @@ export async function execute(op, args) {
 	)
 		throw Error("Start iris or chrome first");
 	const native = !!session?.nativePath;
+	// Let news from the view window in first. The user goes before the agent, and
+	// what the agent saw before is out of date.
+	await sleep(1);
+	if (session?.userAt && !["status", "snapshot", "windows", "view"].includes(op))
+		throw Error(
+			"The user is working in the view window. Wait until they are done, then take a snapshot.",
+		);
 	if (op === "view") {
 		if (!session?.screen) throw Error("Start a desktop target first");
 		const open = session.viewer?.exitCode === null && !session.viewer.signalCode;
@@ -606,6 +624,9 @@ export async function execute(op, args) {
 			file,
 		]);
 		info();
+		// Three quiet seconds mean the user is done.
+		if (session.userAt && Date.now() - session.userAt < 3000) state.userActive = true;
+		else session.userAt = undefined;
 		return { png: readFileSync(file).toString("base64"), ...state };
 	}
 	for (const [x, y] of [

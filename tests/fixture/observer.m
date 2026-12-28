@@ -1,9 +1,66 @@
 // Samples what the user would notice until stdin closes: windows of one app on
 // the main display, the foreground app and the pointer.
 #import <Cocoa/Cocoa.h>
+#import <dlfcn.h>
 #import <poll.h>
+// Stands in for the user: sends an event to the view window without moving the
+// real pointer. x and y are points on the virtual display.
+static void act(NSString *what, double x, double y, double toY) {
+  int wid = 0;
+  pid_t pid = 0;
+  CGRect f = CGRectZero;
+  for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(
+           kCGWindowListOptionAll, kCGNullWindowID)))
+    if ([w[@"kCGWindowName"] isEqual:@"Ghost Desk"] &&
+        [w[@"kCGWindowLayer"] intValue] == 0) {
+      wid = [w[@"kCGWindowNumber"] intValue];
+      pid = [w[@"kCGWindowOwnerPID"] intValue];
+      CGRectMakeWithDictionaryRepresentation(
+          (__bridge CFDictionaryRef)w[@"kCGWindowBounds"], &f);
+    }
+  double k = f.size.width / 1920;
+  BOOL right = [what isEqual:@"right"];
+  int steps = 12;
+  for (int i = 0; i < steps; i++) {
+    BOOL last = i == steps - 1;
+    int type = i == 0 ? 1 : last ? 2 : 6;
+    if (right)
+      type = i == 0 ? 3 : last ? 4 : 7;
+    CGEventRef e;
+    if ([what isEqual:@"key"]) {
+      if (i && !last)
+        continue;
+      e = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)x, i == 0);
+      CGEventSetFlags(e, 0);
+    } else {
+      if (i && !last && toY == y)
+        continue;
+      // From the bottom, so the title bar does not matter.
+      NSPoint p = {x * k, (1200 - y - (toY - y) * MIN(i, steps - 2) / (steps - 2)) * k};
+      NSEvent *n = [NSEvent mouseEventWithType:type location:p modifierFlags:0
+          timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:wid
+          context:nil eventNumber:1 clickCount:1 pressure:!last];
+      e = CGEventCreateCopy(n.CGEvent);
+      CGPoint local = {p.x, f.size.height - p.y};
+      CGEventSetLocation(e, CGPointMake(f.origin.x + local.x, f.origin.y + local.y));
+      CGEventSetIntegerValueField(e, 91, wid);
+      CGEventSetIntegerValueField(e, 92, wid);
+      void (*place)(CGEventRef, CGPoint) =
+          dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+      place(e, local);
+    }
+    CGEventPostToPid(pid, e);
+    CFRelease(e);
+    usleep(25000);
+  }
+}
 int main(int argc, char **argv) {
   @autoreleasepool {
+    if (argc == 6) {
+      // --act mouse|right|key X Y TOY
+      act(@(argv[2]), atof(argv[3]), atof(argv[4]), atof(argv[5]));
+      return 0;
+    }
     if (argc == 4) {
       // --shot TITLE FILE: capture the window with this title.
       for (NSDictionary *w in CFBridgingRelease(CGWindowListCopyWindowInfo(

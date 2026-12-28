@@ -10,6 +10,7 @@
 - (void)setQueue:(dispatch_queue_t)x;
 @end
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <unistd.h>
 static void check(BOOL ok, NSString *msg) {
   if (!ok) {
@@ -125,7 +126,6 @@ static void display(unsigned width, unsigned height) {
   });
   [[NSRunLoop currentRunLoop] run];
 }
-static NSDictionary *undrawnPanel(pid_t pid, unsigned wid);
 static CGRect area(unsigned displayID) {
   check(displayID && CGDisplayIsActive(displayID) &&
             !CGDisplayIsInMirrorSet(displayID) &&
@@ -148,175 +148,7 @@ static void guard(pid_t pid) {
               pid,
       @"Target missing or foreground");
 }
-// A window on the user's own screen that shows the virtual display live. It only
-// shows. If the agent works in a panel the app stopped drawing, that panel is put
-// back in its place, so the user sees what the agent sees.
-@interface Viewer
-    : NSObject <NSApplicationDelegate, NSWindowDelegate, SCStreamOutput>
-@property unsigned did;
-@property pid_t pid;
-@property unsigned pick;
-@property NSWindow *window;
-@property CALayer *screen;
-@property SCStream *stream;
-@property NSMutableDictionary<NSNumber *, CALayer *> *panels;
-@end
-@implementation Viewer
-- (void)windowWillClose:(NSNotification *)n {
-  exit(0);
-}
-- (void)stream:(SCStream *)st
-    didOutputSampleBuffer:(CMSampleBufferRef)buffer
-                   ofType:(SCStreamOutputType)type {
-  CVImageBufferRef image = CMSampleBufferGetImageBuffer(buffer);
-  id surface =
-      image ? (__bridge id)CVPixelBufferGetIOSurface(image) : nil;
-  if (surface)
-    [self draw:^{
-      self.screen.contents = surface;
-    }];
-}
-- (void)draw:(void (^)(void))change {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    [CATransaction begin];
-    CATransaction.disableActions = YES;
-    change();
-    [CATransaction commit];
-  });
-}
-- (void)refresh {
-  [SCShareableContent
-      getShareableContentExcludingDesktopWindows:YES
-                             onScreenWindowsOnly:NO
-                               completionHandler:^(SCShareableContent *all,
-                                                   NSError *e) {
-                                 [self showPanels:all];
-                                 dispatch_after(
-                                     dispatch_time(0, 300 * NSEC_PER_MSEC),
-                                     dispatch_get_global_queue(0, 0), ^{
-                                       [self refresh];
-                                     });
-                               }];
-}
-- (void)showPanels:(SCShareableContent *)all {
-  CGRect b = CGDisplayBounds(self.did);
-  NSMutableSet *shown = [NSMutableSet set];
-  for (SCWindow *w in all.windows) {
-    NSNumber *key = @(w.windowID);
-    if (w.windowID != self.pick || !undrawnPanel(self.pid, self.pick))
-      continue;
-    [shown addObject:key];
-    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-    cfg.width = w.frame.size.width;
-    cfg.height = w.frame.size.height;
-    cfg.showsCursor = NO;
-    cfg.ignoreShadowsSingleWindow = YES;
-    [SCScreenshotManager
-        captureImageWithFilter:[[SCContentFilter alloc]
-                                          initWithDesktopIndependentWindow:w]
-                        configuration:cfg
-                    completionHandler:^(CGImageRef image, NSError *e) {
-                      if (!image)
-                        return;
-                      id picture = (__bridge id)image;
-                      [self draw:^{
-                        CALayer *l = self.panels[key];
-                        if (!l) {
-                          l = self.panels[key] = [CALayer layer];
-                          [self.screen addSublayer:l];
-                        }
-                        double k = self.screen.bounds.size.width / b.size.width;
-                        CGRect f = w.frame;
-                        if (!CGRectIntersectsRect(b, f))
-                          f.origin = CGPointMake(b.origin.x + 10,
-                                                 b.origin.y + 32);
-                        l.frame = CGRectMake(
-                            (f.origin.x - b.origin.x) * k,
-                            (CGRectGetMaxY(b) - CGRectGetMaxY(f)) * k,
-                            f.size.width * k, f.size.height * k);
-                        l.contents = picture;
-                      }];
-                    }];
-  }
-  [self draw:^{
-    for (NSNumber *key in self.panels.allKeys)
-      if (![shown containsObject:key]) {
-        [self.panels[key] removeFromSuperlayer];
-        [self.panels removeObjectForKey:key];
-      }
-  }];
-}
-- (void)applicationDidFinishLaunching:(NSNotification *)n {
-  CGRect b = CGDisplayBounds(self.did);
-  NSRect area = NSScreen.screens[0].visibleFrame;
-  double width = MIN(960, area.size.width * 0.6),
-         height = width * b.size.height / b.size.width;
-  self.panels = [NSMutableDictionary dictionary];
-  self.window = [[NSWindow alloc]
-      initWithContentRect:NSMakeRect(NSMaxX(area) - width - 20,
-                                     NSMinY(area) + 20, width, height)
-                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                          NSWindowStyleMaskMiniaturizable |
-                          NSWindowStyleMaskResizable
-                  backing:NSBackingStoreBuffered
-                    defer:NO];
-  self.window.title = @"GhostDesk";
-  self.window.contentAspectRatio = b.size;
-  self.window.releasedWhenClosed = NO;
-  self.window.delegate = self;
-  self.window.contentView.wantsLayer = YES;
-  self.screen = self.window.contentView.layer;
-  self.screen.backgroundColor = NSColor.blackColor.CGColor;
-  self.screen.contentsGravity = kCAGravityResizeAspect;
-  // Show it without taking the keyboard from the app in front.
-  [self.window orderFrontRegardless];
-  [SCShareableContent getShareableContentWithCompletionHandler:^(
-                          SCShareableContent *all, NSError *e) {
-    SCDisplay *display = nil;
-    for (SCDisplay *d in all.displays)
-      if (d.displayID == self.did)
-        display = d;
-    check(display != nil, @"Virtual display missing");
-    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-    cfg.width = display.width;
-    cfg.height = display.height;
-    cfg.minimumFrameInterval = CMTimeMake(1, 30);
-    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-    self.stream = [[SCStream alloc]
-        initWithFilter:[[SCContentFilter alloc] initWithDisplay:display
-                                               excludingWindows:@[]]
-         configuration:cfg
-              delegate:nil];
-    [self.stream addStreamOutput:self
-                            type:SCStreamOutputTypeScreen
-              sampleHandlerQueue:dispatch_get_global_queue(0, 0)
-                           error:nil];
-    [self.stream startCaptureWithCompletionHandler:^(NSError *failed) {
-      check(!failed, @"Cannot capture the virtual display");
-      emit(@{@"viewing" : @YES});
-    }];
-    if (self.pid)
-      [self refresh];
-  }];
-}
-@end
-static void view(NSDictionary *q) {
-  Viewer *v = [Viewer new];
-  v.did = [q[@"view"] unsignedIntValue];
-  v.pid = [q[@"pid"] intValue];
-  v.pick = [q[@"pick"] unsignedIntValue];
-  area(v.did);
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    unsigned pick = 0;
-    while (scanf("%u", &pick) == 1)
-      v.pick = pick;
-    exit(0);
-  });
-  NSApplication *app = NSApplication.sharedApplication;
-  app.activationPolicy = NSApplicationActivationPolicyRegular;
-  app.delegate = v;
-  [app run];
-}
+static void view(NSDictionary *q);
 static void attachNative(NSString *path) {
   NSString *bundle =
       [NSBundle bundleWithURL:[NSURL fileURLWithPath:path]].bundleIdentifier;
@@ -574,27 +406,27 @@ static NSDictionary *bringIn(id w, unsigned wid, pid_t pid, CGRect b,
   return nil;
 }
 static void postMouse(pid_t pid, unsigned wid, CGRect r, CGPoint point,
-                      CGPoint from, int type, BOOL command, int count) {
+                      CGPoint from, int type, CGEventFlags flags, int count) {
   void (*setPoint)(CGEventRef, CGPoint) =
       dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
   check(setPoint != NULL, @"Targeted coordinates unsupported");
   NSEvent *ne = [NSEvent
       mouseEventWithType:type
                 location:NSMakePoint(point.x, r.size.height - point.y)
-           modifierFlags:command ? NSEventModifierFlagCommand : 0
+           modifierFlags:(NSEventModifierFlags)flags
                timestamp:NSProcessInfo.processInfo.systemUptime
             windowNumber:wid
                  context:nil
              eventNumber:1
               clickCount:count
-                pressure:type == 2 ? 0 : 1];
+                pressure:type == 1 || type == 3 || type > 5];
   CGEventRef e = CGEventCreateCopy(ne.CGEvent);
   CGEventSetLocation(e,
                      CGPointMake(r.origin.x + point.x, r.origin.y + point.y));
   CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer, wid);
   CGEventSetIntegerValueField(
       e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
-  CGEventSetFlags(e, command ? kCGEventFlagMaskCommand : 0);
+  CGEventSetFlags(e, flags);
   // Faders and knobs follow the movement, not the position.
   CGEventSetIntegerValueField(e, kCGMouseEventDeltaX,
                               lround(point.x) - lround(from.x));
@@ -605,12 +437,12 @@ static void postMouse(pid_t pid, unsigned wid, CGRect r, CGPoint point,
   CFRelease(e);
 }
 static void postScroll(pid_t pid, unsigned wid, CGRect r, CGPoint point,
-                       int delta) {
+                       int delta, int across) {
   void (*setPoint)(CGEventRef, CGPoint) =
       dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
   check(setPoint != NULL, @"Targeted coordinates unsupported");
   CGEventRef e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel,
-                                                1, -delta, 0, 0);
+                                                2, -delta, -across, 0);
   // Undocumented window number field. Mouse events get it from NSEvent. A scroll
   // event without it never reaches an app in the background.
   CGEventSetIntegerValueField(e, 51, wid);
@@ -645,9 +477,9 @@ static void focusEdge(pid_t pid, unsigned wid) {
   check(r.size.width > 200, @"Window frame unavailable");
   CGPoint point = {r.size.width / 3, 35};
   guard(pid);
-  postMouse(pid, wid, r, point, point, 1, NO, 1);
+  postMouse(pid, wid, r, point, point, 1, 0, 1);
   usleep(30000);
-  postMouse(pid, wid, r, point, point, 2, NO, 1);
+  postMouse(pid, wid, r, point, point, 2, 0, 1);
   usleep(900000);
 }
 static id menuItem(id menu, NSString *title) {
@@ -1036,7 +868,7 @@ static void operate(NSDictionary *q) {
     guard(pid);
     postScroll(pid, wid, r,
                CGPointMake([q[@"x"] doubleValue], [q[@"y"] doubleValue]),
-               [q[@"delta"] intValue]);
+               [q[@"delta"] intValue], 0);
   }
   if ([op isEqual:@"type"] || [op isEqual:@"key"]) {
     check(q[@"nativePath"] != nil, @"Native apps only");
@@ -1073,7 +905,11 @@ static void operate(NSDictionary *q) {
     }
   }
   if ([op isEqual:@"drag"] || [op isEqual:@"click"]) {
-    int steps = [op isEqual:@"drag"] ? 22 : 0;
+    // Cubase drops a drag as soon as it sees that no real button is down. One
+    // quick move is over before it looks: 16 of 16 fader drags landed, against
+    // almost none in 22 slow steps.
+    BOOL quick = [op isEqual:@"drag"] && q[@"nativePath"];
+    int steps = quick ? 1 : [op isEqual:@"drag"] ? 22 : 0;
     int clicks = MAX(1, [q[@"count"] intValue]);
     CGPoint before = {[q[@"x"] doubleValue], [q[@"y"] doubleValue]};
     double x = [q[@"x"] doubleValue], y = [q[@"y"] doubleValue];
@@ -1083,12 +919,13 @@ static void operate(NSDictionary *q) {
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     for (int n = 0; n < clicks * (steps + 2); n++) {
       int i = n % (steps + 2);
-      guard(pid);
-      area(did);
-      check(
-          NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier ==
-              fg,
-          @"Foreground changed");
+      if (!quick || n == 0) {
+        guard(pid);
+        area(did);
+        check(NSWorkspace.sharedWorkspace.frontmostApplication
+                      .processIdentifier == fg,
+              @"Foreground changed");
+      }
       double t = steps ? MIN(i, steps) / (double)steps : 0;
       CGPoint point = CGPointMake(x + dx * t, y + dy * t);
       check(point.x >= 0 && point.y >= 32 && point.x < r.size.width &&
@@ -1098,15 +935,537 @@ static void operate(NSDictionary *q) {
                 i == 0           ? 1
                 : i == steps + 1 ? 2
                                  : 6,
-                command, n / (steps + 2) + 1);
+                command ? kCGEventFlagMaskCommand : 0, n / (steps + 2) + 1);
       before = point;
-      usleep(21500);
+      if (!quick)
+        usleep(21500);
     }
     guard(pid);
   }
   // Events still on their way are lost when this helper exits.
   usleep(60000);
   emit(res);
+}
+// A window on the user's own screen that shows the virtual display live. Clicks,
+// scrolling and keys in it go to the app, and its menus appear in the menu bar.
+// Panels the app stopped drawing are put back in their place.
+@class Viewer;
+@interface Screen : NSView <NSTextInputClient>
+@property(weak) Viewer *viewer;
+@property unsigned wid;
+@property CGRect frameOfTarget;
+@property CGPoint last;
+// Text the input method is still composing, already shown in the app.
+@property NSString *composing;
+@property NSEvent *event;
+@end
+@interface Viewer
+    : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate,
+                SCStreamOutput>
+@property unsigned did;
+@property pid_t pid;
+@property unsigned pick;
+@property NSWindow *window;
+@property CALayer *screen;
+@property SCStream *stream;
+@property NSMutableDictionary<NSNumber *, CALayer *> *panels;
+// Open undrawn panels, the front one last.
+@property NSArray<NSNumber *> *open;
+@property unsigned closing;
+@property double touched;
+- (CGRect)shown:(CGRect)f;
+- (CGRect)picture;
+- (void)touch;
+@end
+@implementation Screen
+- (BOOL)acceptsFirstMouse:(NSEvent *)e {
+  return YES;
+}
+- (BOOL)acceptsFirstResponder {
+  return YES;
+}
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  for (NSTrackingArea *t in self.trackingAreas)
+    [self removeTrackingArea:t];
+  [self addTrackingArea:[[NSTrackingArea alloc]
+                            initWithRect:self.bounds
+                                 options:NSTrackingMouseMoved |
+                                         NSTrackingActiveInKeyWindow
+                                   owner:self
+                                userInfo:nil]];
+}
+// Where the event is on the virtual display.
+- (CGPoint)place:(NSEvent *)e {
+  NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+  CGRect b = CGDisplayBounds(self.viewer.did), pic = self.viewer.picture;
+  double k = b.size.width / pic.size.width;
+  return CGPointMake(b.origin.x + (p.x - pic.origin.x) * k,
+                     CGRectGetMaxY(b) - (p.y - pic.origin.y) * k);
+}
+// Pick the app's window under the point: open menus, undrawn panels, the rest.
+- (BOOL)aim:(CGPoint)p {
+  Viewer *v = self.viewer;
+  if (!v.pid || !CGRectContainsPoint(CGDisplayBounds(v.did), p))
+    return NO;
+  NSMutableArray *menus = [NSMutableArray array], *rest = [NSMutableArray array];
+  for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
+           kCGWindowListOptionOnScreenOnly, kCGNullWindowID)))
+    if ([i[@"kCGWindowOwnerPID"] intValue] == v.pid)
+      [[i[@"kCGWindowLayer"] intValue] >= 20 ? menus : rest
+          addObject:i[@"kCGWindowNumber"]];
+  [menus addObjectsFromArray:v.open.reverseObjectEnumerator.allObjects];
+  [menus addObjectsFromArray:rest];
+  for (NSNumber *n in menus) {
+    CGRect f = windowRect(n.unsignedIntValue);
+    if ([v.open containsObject:n])
+      f = [v shown:f];
+    if (!CGRectContainsPoint(f, p))
+      continue;
+    self.wid = n.unsignedIntValue;
+    self.frameOfTarget = f;
+    return YES;
+  }
+  return NO;
+}
+- (void)send:(NSEvent *)e {
+  CGPoint p = [self place:e];
+  NSEventType t = e.type;
+  BOOL starts = t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown;
+  // A drag stays with the window it started in.
+  if (starts || t == NSEventTypeMouseMoved) {
+    self.wid = 0;
+    [self aim:p];
+  }
+  if (!self.wid)
+    return;
+  CGRect f = self.frameOfTarget;
+  CGPoint local = {p.x - f.origin.x, p.y - f.origin.y};
+  if (t == NSEventTypeLeftMouseUp && local.x < 30 && local.y < 32)
+    self.viewer.closing = self.wid;
+  if (starts) {
+    self.last = local;
+    self.composing = nil;
+    [self.inputContext discardMarkedText];
+  }
+  if (t != NSEventTypeMouseMoved)
+    [self.viewer touch];
+  postMouse(self.viewer.pid, self.wid, windowRect(self.wid), local, self.last,
+            (int)t, e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask,
+            t == NSEventTypeMouseMoved ? 0 : (int)e.clickCount);
+  self.last = local;
+}
+- (void)mouseDown:(NSEvent *)e {
+  [self send:e];
+}
+- (void)mouseDragged:(NSEvent *)e {
+  [self send:e];
+}
+- (void)mouseUp:(NSEvent *)e {
+  [self send:e];
+}
+- (void)rightMouseDown:(NSEvent *)e {
+  [self send:e];
+}
+- (void)rightMouseDragged:(NSEvent *)e {
+  [self send:e];
+}
+- (void)rightMouseUp:(NSEvent *)e {
+  [self send:e];
+}
+// Only while the user is working here, so a resting pointer never disturbs the
+// agent.
+- (void)mouseMoved:(NSEvent *)e {
+  if (NSProcessInfo.processInfo.systemUptime - self.viewer.touched < 3)
+    [self send:e];
+}
+- (void)scrollWheel:(NSEvent *)e {
+  CGPoint p = [self place:e];
+  if (![self aim:p])
+    return;
+  [self.viewer touch];
+  double k = e.hasPreciseScrollingDeltas ? 1 : 10;
+  CGRect f = self.frameOfTarget;
+  postScroll(self.viewer.pid, self.wid, windowRect(self.wid),
+             CGPointMake(p.x - f.origin.x, p.y - f.origin.y),
+             (int)lround(-e.scrollingDeltaY * k),
+             (int)lround(-e.scrollingDeltaX * k));
+}
+- (void)forwardKey:(NSEvent *)e {
+  if (!self.viewer.pid)
+    return;
+  [self.viewer touch];
+  CGEventPostToPid(self.viewer.pid, e.CGEvent);
+}
+- (void)keyDown:(NSEvent *)e {
+  // Korean and other composed text needs the input method. Everything else goes
+  // through as it is, so shortcuts keep working.
+  BOOL composed = e.characters.length && [e.characters characterAtIndex:0] > 127 &&
+                  [e.characters characterAtIndex:0] < 0xF700;
+  if (self.composing.length || (composed && self.inTextField)) {
+    self.event = e;
+    [self interpretKeyEvents:@[ e ]];
+    self.event = nil;
+  } else
+    [self forwardKey:e];
+}
+- (BOOL)inTextField {
+  if (!self.viewer.pid)
+    return NO;
+  id ax = CFBridgingRelease(AXUIElementCreateApplication(self.viewer.pid));
+  AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)ax, 0.3);
+  id role = attr(attr(ax, @"AXFocusedUIElement"), @"AXRole");
+  return role && [@[ @"AXTextField", @"AXTextArea", @"AXComboBox" ]
+                     containsObject:role];
+}
+// Swap the text being composed for the new text in the app.
+- (void)replaceWith:(NSString *)text {
+  [self.viewer touch];
+  for (NSUInteger i = 0; i < self.composing.length; i++)
+    postKey(self.viewer.pid, 51, nil);
+  for (NSUInteger i = 0; i < text.length;) {
+    NSRange c = [text rangeOfComposedCharacterSequenceAtIndex:i];
+    if (c.length <= 20)
+      postKey(self.viewer.pid, 0, [text substringWithRange:c]);
+    i = NSMaxRange(c);
+  }
+}
+static NSString *plain(id s) {
+  return [s isKindOfClass:NSAttributedString.class] ? [s string] : s;
+}
+- (void)insertText:(id)s replacementRange:(NSRange)r {
+  if (![plain(s) isEqual:self.composing])
+    [self replaceWith:plain(s)];
+  self.composing = nil;
+}
+- (void)setMarkedText:(id)s
+        selectedRange:(NSRange)sel
+     replacementRange:(NSRange)r {
+  if (![plain(s) isEqual:self.composing])
+    [self replaceWith:plain(s)];
+  self.composing = plain(s);
+}
+- (void)unmarkText {
+  self.composing = nil;
+}
+- (void)doCommandBySelector:(SEL)x {
+  if (self.event)
+    [self forwardKey:self.event];
+}
+- (BOOL)hasMarkedText {
+  return self.composing.length > 0;
+}
+- (NSRange)markedRange {
+  return self.hasMarkedText ? NSMakeRange(0, self.composing.length)
+                            : NSMakeRange(NSNotFound, 0);
+}
+- (NSRange)selectedRange {
+  return NSMakeRange(self.composing.length, 0);
+}
+- (NSArray *)validAttributesForMarkedText {
+  return @[];
+}
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r
+                                                actualRange:(NSRangePointer)a {
+  return nil;
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)p {
+  return NSNotFound;
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a {
+  return self.window.frame;
+}
+- (void)keyUp:(NSEvent *)e {
+  [self forwardKey:e];
+}
+- (void)flagsChanged:(NSEvent *)e {
+  [self forwardKey:e];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+  if (!(e.modifierFlags & NSEventModifierFlagCommand))
+    return NO;
+  [self forwardKey:e];
+  return YES;
+}
+@end
+@implementation Viewer
+// Tell the server, so the agent waits while the user works.
+- (void)touch {
+  double now = NSProcessInfo.processInfo.systemUptime;
+  if (now - self.touched > 0.2)
+    emit(@{@"user" : @YES});
+  self.touched = now;
+  self.window.subtitle = @"You have control";
+  [NSObject cancelPreviousPerformRequestsWithTarget:self
+                                           selector:@selector(idle)
+                                             object:nil];
+  [self performSelector:@selector(idle) withObject:nil afterDelay:3];
+}
+- (void)idle {
+  self.window.subtitle = @"";
+}
+// Where the display is drawn. The rest of the window is black, as in full screen.
+- (CGRect)picture {
+  CGSize b = CGDisplayBounds(self.did).size, v = self.screen.bounds.size;
+  double k = MIN(v.width / b.width, v.height / b.height);
+  CGSize s = {b.width * k, b.height * k};
+  return CGRectMake((v.width - s.width) / 2, (v.height - s.height) / 2, s.width,
+                    s.height);
+}
+- (CGRect)shown:(CGRect)f {
+  CGRect b = CGDisplayBounds(self.did);
+  if (!CGRectIntersectsRect(b, f))
+    f.origin = CGPointMake(b.origin.x + 10, b.origin.y + 32);
+  return f;
+}
+// The app's own menus, read when they are opened.
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+  id source = objc_getAssociatedObject(menu, @selector(menuNeedsUpdate:));
+  [menu removeAllItems];
+  for (id c in attr([attr(source, @"AXChildren") firstObject], @"AXChildren")) {
+    NSString *title = attr(c, @"AXTitle");
+    if (!title.length) {
+      [menu addItem:NSMenuItem.separatorItem];
+      continue;
+    }
+    NSMenuItem *item = [menu addItemWithTitle:title
+                                       action:@selector(choose:)
+                                keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = c;
+    item.enabled = [attr(c, @"AXEnabled") boolValue];
+    item.state = [attr(c, @"AXMenuItemMarkChar") length] > 0;
+    if ([attr(c, @"AXChildren") count])
+      item.submenu = [self mirror:c title:title];
+  }
+}
+- (NSMenu *)mirror:(id)source title:(NSString *)title {
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
+  menu.autoenablesItems = NO;
+  menu.delegate = self;
+  objc_setAssociatedObject(menu, @selector(menuNeedsUpdate:), source,
+                           OBJC_ASSOCIATION_RETAIN);
+  return menu;
+}
+- (void)choose:(NSMenuItem *)item {
+  [self touch];
+  id source = item.representedObject;
+  // A command that opens a dialog can hold its reply.
+  dispatch_async(dispatch_get_global_queue(0, 0), ^{
+    AXUIElementPerformAction((__bridge AXUIElementRef)source, kAXPressAction);
+  });
+}
+- (void)buildMenus {
+  NSMenu *bar = [NSMenu new], *own = [NSMenu new];
+  [own addItemWithTitle:@"Close view" action:@selector(terminate:) keyEquivalent:@""];
+  [bar addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = own;
+  if (self.pid) {
+    id ax = CFBridgingRelease(AXUIElementCreateApplication(self.pid));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)ax, 1);
+    NSArray *items = attr(attr(ax, @"AXMenuBar"), @"AXChildren");
+    // The first one is the Apple menu.
+    for (NSUInteger i = 1; i < items.count; i++) {
+      NSString *title = attr(items[i], @"AXTitle") ?: @"";
+      [bar addItemWithTitle:title action:nil keyEquivalent:@""].submenu =
+          [self mirror:items[i] title:title];
+    }
+  }
+  NSApp.mainMenu = bar;
+}
+// The menu bar of an app can change with its document.
+- (void)windowDidBecomeKey:(NSNotification *)n {
+  [self buildMenus];
+}
+// The system does not say if an undrawn panel is open or closed. It is open once
+// the agent picked it or it had the focus, until its close button is used.
+- (void)findOpenPanels {
+  NSMutableArray *open = [self.open ?: @[] mutableCopy];
+  id ax = CFBridgingRelease(AXUIElementCreateApplication(self.pid));
+  AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)ax, 1);
+  id focused = attr(ax, @"AXFocusedWindow");
+  unsigned front = focused ? windowID(focused) : 0;
+  if (self.closing && self.closing != front) {
+    [open removeObject:@(self.closing)];
+    if (self.pick == self.closing)
+      self.pick = 0;
+    self.closing = 0;
+  }
+  for (NSNumber *n in @[ @(self.pick), @(front) ])
+    if (n.unsignedIntValue && ![n isEqual:open.lastObject]) {
+      if ([n isEqual:@(self.pick)] && [open containsObject:n])
+        continue;
+      [open removeObject:n];
+      [open addObject:n];
+    }
+  NSArray *known = [undrawnPanels(self.pid) valueForKey:@"kCGWindowNumber"];
+  [open filterUsingPredicate:[NSPredicate
+                                 predicateWithBlock:^(id n, NSDictionary *x) {
+                                   return [known containsObject:n];
+                                 }]];
+  self.open = open;
+}
+- (void)windowWillClose:(NSNotification *)n {
+  exit(0);
+}
+- (void)stream:(SCStream *)st
+    didOutputSampleBuffer:(CMSampleBufferRef)buffer
+                   ofType:(SCStreamOutputType)type {
+  CVImageBufferRef image = CMSampleBufferGetImageBuffer(buffer);
+  id surface =
+      image ? (__bridge id)CVPixelBufferGetIOSurface(image) : nil;
+  if (surface)
+    [self draw:^{
+      self.screen.contents = surface;
+    }];
+}
+- (void)draw:(void (^)(void))change {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [CATransaction begin];
+    CATransaction.disableActions = YES;
+    change();
+    [CATransaction commit];
+  });
+}
+- (void)refresh {
+  [SCShareableContent
+      getShareableContentExcludingDesktopWindows:YES
+                             onScreenWindowsOnly:NO
+                               completionHandler:^(SCShareableContent *all,
+                                                   NSError *e) {
+                                 [self showPanels:all];
+                                 dispatch_after(
+                                     dispatch_time(0, 300 * NSEC_PER_MSEC),
+                                     dispatch_get_global_queue(0, 0), ^{
+                                       [self refresh];
+                                     });
+                               }];
+}
+- (void)showPanels:(SCShareableContent *)all {
+  CGRect b = CGDisplayBounds(self.did);
+  [self findOpenPanels];
+  NSArray *open = self.open;
+  NSMutableSet *shown = [NSMutableSet set];
+  for (SCWindow *w in all.windows) {
+    NSNumber *key = @(w.windowID);
+    if (![open containsObject:key])
+      continue;
+    [shown addObject:key];
+    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+    cfg.width = w.frame.size.width;
+    cfg.height = w.frame.size.height;
+    cfg.showsCursor = NO;
+    cfg.ignoreShadowsSingleWindow = YES;
+    [SCScreenshotManager
+        captureImageWithFilter:[[SCContentFilter alloc]
+                                          initWithDesktopIndependentWindow:w]
+                        configuration:cfg
+                    completionHandler:^(CGImageRef image, NSError *e) {
+                      if (!image)
+                        return;
+                      id picture = (__bridge id)image;
+                      [self draw:^{
+                        CALayer *l = self.panels[key];
+                        if (!l) {
+                          l = self.panels[key] = [CALayer layer];
+                          [self.screen addSublayer:l];
+                        }
+                        CGRect pic = self.picture;
+                        double k = pic.size.width / b.size.width;
+                        CGRect f = [self shown:w.frame];
+                        l.frame = CGRectMake(
+                            pic.origin.x + (f.origin.x - b.origin.x) * k,
+                            pic.origin.y +
+                                (CGRectGetMaxY(b) - CGRectGetMaxY(f)) * k,
+                            f.size.width * k, f.size.height * k);
+                        l.contents = picture;
+                        l.zPosition = [open indexOfObject:key] + 1;
+                      }];
+                    }];
+  }
+  [self draw:^{
+    for (NSNumber *key in self.panels.allKeys)
+      if (![shown containsObject:key]) {
+        [self.panels[key] removeFromSuperlayer];
+        [self.panels removeObjectForKey:key];
+      }
+  }];
+}
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+  CGRect b = CGDisplayBounds(self.did);
+  NSRect area = NSScreen.screens[0].visibleFrame;
+  double width = MIN(960, area.size.width * 0.6),
+         height = width * b.size.height / b.size.width;
+  self.panels = [NSMutableDictionary dictionary];
+  self.window = [[NSWindow alloc]
+      initWithContentRect:NSMakeRect(NSMaxX(area) - width - 20,
+                                     NSMinY(area) + 20, width, height)
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                          NSWindowStyleMaskMiniaturizable |
+                          NSWindowStyleMaskResizable
+                  backing:NSBackingStoreBuffered
+                    defer:NO];
+  self.window.title = @"Ghost Desk";
+  self.window.contentAspectRatio = b.size;
+  self.window.releasedWhenClosed = NO;
+  self.window.delegate = self;
+  Screen *content = [Screen new];
+  content.viewer = self;
+  content.wantsLayer = YES;
+  self.window.contentView = content;
+  [self.window makeFirstResponder:content];
+  self.screen = self.window.contentView.layer;
+  self.screen.backgroundColor = NSColor.blackColor.CGColor;
+  self.screen.contentsGravity = kCAGravityResizeAspect;
+  self.screen.masksToBounds = YES;
+  [self buildMenus];
+  // Show it without taking the keyboard from the app in front.
+  [self.window orderFrontRegardless];
+  [SCShareableContent getShareableContentWithCompletionHandler:^(
+                          SCShareableContent *all, NSError *e) {
+    SCDisplay *display = nil;
+    for (SCDisplay *d in all.displays)
+      if (d.displayID == self.did)
+        display = d;
+    check(display != nil, @"Virtual display missing");
+    SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+    cfg.width = display.width;
+    cfg.height = display.height;
+    cfg.minimumFrameInterval = CMTimeMake(1, 30);
+    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+    self.stream = [[SCStream alloc]
+        initWithFilter:[[SCContentFilter alloc] initWithDisplay:display
+                                               excludingWindows:@[]]
+         configuration:cfg
+              delegate:nil];
+    [self.stream addStreamOutput:self
+                            type:SCStreamOutputTypeScreen
+              sampleHandlerQueue:dispatch_get_global_queue(0, 0)
+                           error:nil];
+    [self.stream startCaptureWithCompletionHandler:^(NSError *failed) {
+      check(!failed, @"Cannot capture the virtual display");
+      emit(@{@"viewing" : @YES});
+    }];
+    if (self.pid)
+      [self refresh];
+  }];
+}
+@end
+static void view(NSDictionary *q) {
+  Viewer *v = [Viewer new];
+  v.did = [q[@"view"] unsignedIntValue];
+  v.pid = [q[@"pid"] intValue];
+  v.pick = [q[@"pick"] unsignedIntValue];
+  area(v.did);
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    unsigned pick = 0;
+    while (scanf("%u", &pick) == 1)
+      v.pick = pick;
+    exit(0);
+  });
+  NSApplication *app = NSApplication.sharedApplication;
+  app.activationPolicy = NSApplicationActivationPolicyRegular;
+  app.delegate = v;
+  [app run];
 }
 int main(int argc, char **argv) {
   @autoreleasepool {
