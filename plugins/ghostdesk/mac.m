@@ -44,7 +44,36 @@ static BOOL trusted(void) {
   return AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() &&
          CGPreflightPostEventAccess();
 }
-static void display(void) {
+// Windows that a launched app opens later would show on the main display.
+// Move each one as soon as it is reported, unless the user took the app over.
+static void moveNewWindow(AXObserverRef o, AXUIElementRef w, CFStringRef n,
+                          void *display) {
+  pid_t pid = 0;
+  AXUIElementGetPid(w, &pid);
+  CGRect b = CGDisplayBounds((unsigned)(uintptr_t)display), now = CGRectZero;
+  id pos = attr((__bridge id)w, @"AXPosition");
+  if (pos)
+    AXValueGetValue((__bridge AXValueRef)pos, kAXValueCGPointType, &now.origin);
+  if ([NSRunningApplication runningApplicationWithProcessIdentifier:pid]
+          .active ||
+      CGRectContainsPoint(b, now.origin))
+    return;
+  CGPoint p = {b.origin.x + 10, b.origin.y + 32};
+  AXValueRef v = AXValueCreate(kAXValueCGPointType, &p);
+  AXUIElementSetAttributeValue(w, kAXPositionAttribute, v);
+  CFRelease(v);
+}
+static void followApp(pid_t pid, unsigned did) {
+  AXObserverRef o = NULL;
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  if (AXObserverCreate(pid, moveNewWindow, &o) == 0 &&
+      AXObserverAddNotification(o, app, kAXWindowCreatedNotification,
+                                (void *)(uintptr_t)did) == 0)
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(o),
+                       kCFRunLoopCommonModes);
+  CFRelease(app);
+}
+static void display(unsigned width, unsigned height) {
   check(trusted(), @"Missing Accessibility or Screen Recording. Run doctor.");
   check(NSScreen.screens.count == 1,
         @"Preview requires one display before start.");
@@ -54,17 +83,18 @@ static void display(void) {
     @"name" : @"GhostDesk",
     @"vendorID" : @1234,
     @"productID" : @9812,
-    @"serialNum" : @992134,
-    @"maxPixelsWide" : @1280,
-    @"maxPixelsHigh" : @800,
-    @"sizeInMillimeters" : [NSValue valueWithSize:NSMakeSize(320, 200)]
+    // macOS remembers the mode per serial number.
+    @"serialNum" : @(992134 + width - 1280),
+    @"maxPixelsWide" : @(width),
+    @"maxPixelsHigh" : @(height),
+    @"sizeInMillimeters" : [NSValue valueWithSize:NSMakeSize(width / 4, height / 4)]
   }];
   __attribute__((objc_precise_lifetime)) id disp =
       [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:desc];
   id setting = [NSClassFromString(@"CGVirtualDisplaySettings") new];
   [setting setValue:@[ [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-                        initWithWidth:1280
-                               height:800
+                        initWithWidth:width
+                               height:height
                           refreshRate:60] ]
              forKey:@"modes"];
   check([disp applySettings:setting], @"Cannot create display");
@@ -84,8 +114,11 @@ static void display(void) {
   });
   // The pipe closes even when the MCP host dies.
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-    while (getchar() != EOF) {
-    }
+    int pid = 0;
+    while (scanf("%d", &pid) == 1)
+      dispatch_async(dispatch_get_main_queue(), ^{
+        followApp(pid, did);
+      });
     exit(0);
   });
   [[NSRunLoop currentRunLoop] run];
@@ -120,7 +153,8 @@ static void attachNative(NSString *path) {
                          : @[];
   check(apps.count == 1, @"The app must already be running once");
   NSRunningApplication *app = apps[0];
-  check([app.bundleURL.path.stringByResolvingSymlinksInPath isEqual:path],
+  check([app.bundleURL.path.stringByResolvingSymlinksInPath
+              isEqual:path.stringByResolvingSymlinksInPath],
         @"Unexpected app");
   guard(app.processIdentifier);
   emit(@{
@@ -138,6 +172,9 @@ static void launchNative(NSString *path) {
   NSWorkspaceOpenConfiguration *cfg =
       [NSWorkspaceOpenConfiguration configuration];
   cfg.activates = NO;
+  // Its first windows would open on the main display. They are moved before the
+  // app is shown.
+  cfg.hides = YES;
   cfg.addsToRecentItems = NO;
   __block BOOL finished = NO;
   __block NSRunningApplication *owned = nil;
@@ -153,7 +190,8 @@ static void launchNative(NSString *path) {
     [NSRunLoop.currentRunLoop
         runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
   check(owned &&
-            [owned.bundleURL.path.stringByResolvingSymlinksInPath isEqual:path],
+            [owned.bundleURL.path.stringByResolvingSymlinksInPath
+              isEqual:path.stringByResolvingSymlinksInPath],
         @"Unexpected app or launch timeout");
   emit(@{
     @"pid" : @(owned.processIdentifier),
@@ -242,12 +280,35 @@ static id frontWindow(id ax, pid_t pid) {
       return w;
   return hiddenWindow(pid);
 }
+// Every window the app reports, floating plug-in windows included.
+static NSArray *allWindows(id ax) {
+  NSMutableArray *found = [NSMutableArray array];
+  NSMutableSet *seen = [NSMutableSet setWithObject:@0];
+  NSMutableArray *from = [NSMutableArray array];
+  for (NSString *k in @[ @"AXFocusedWindow", @"AXMainWindow" ]) {
+    id w = attr(ax, k);
+    if (w)
+      [from addObject:w];
+  }
+  [from addObjectsFromArray:attr(ax, @"AXWindows") ?: @[]];
+  for (id w in from)
+    if (![seen containsObject:@(windowID(w))]) {
+      [seen addObject:@(windowID(w))];
+      [found addObject:w];
+    }
+  return found;
+}
+static id pickedWindow(id ax, unsigned wid) {
+  for (id w in allWindows(ax))
+    if (windowID(w) == wid)
+      return w;
+  return nil;
+}
 static BOOL onscreen(unsigned wid, pid_t pid, CGRect *r) {
   for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
            kCGWindowListOptionOnScreenOnly, kCGNullWindowID)))
     if ([i[@"kCGWindowNumber"] unsignedIntValue] == wid &&
-        [i[@"kCGWindowOwnerPID"] intValue] == pid &&
-        [i[@"kCGWindowLayer"] intValue] == 0)
+        [i[@"kCGWindowOwnerPID"] intValue] == pid)
       return CGRectMakeWithDictionaryRepresentation(
           (__bridge CFDictionaryRef)i[@"kCGWindowBounds"], r);
   return NO;
@@ -307,7 +368,7 @@ static NSDictionary *bringIn(id w, unsigned wid, pid_t pid, CGRect b,
   return nil;
 }
 static void postMouse(pid_t pid, unsigned wid, CGRect r, CGPoint point,
-                      int type, BOOL command) {
+                      CGPoint from, int type, BOOL command, int count) {
   void (*setPoint)(CGEventRef, CGPoint) =
       dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
   check(setPoint != NULL, @"Targeted coordinates unsupported");
@@ -319,7 +380,7 @@ static void postMouse(pid_t pid, unsigned wid, CGRect r, CGPoint point,
             windowNumber:wid
                  context:nil
              eventNumber:1
-              clickCount:1
+              clickCount:count
                 pressure:type == 2 ? 0 : 1];
   CGEventRef e = CGEventCreateCopy(ne.CGEvent);
   CGEventSetLocation(e,
@@ -328,9 +389,47 @@ static void postMouse(pid_t pid, unsigned wid, CGRect r, CGPoint point,
   CGEventSetIntegerValueField(
       e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
   CGEventSetFlags(e, command ? kCGEventFlagMaskCommand : 0);
+  // Faders and knobs follow the movement, not the position.
+  CGEventSetIntegerValueField(e, kCGMouseEventDeltaX,
+                              lround(point.x) - lround(from.x));
+  CGEventSetIntegerValueField(e, kCGMouseEventDeltaY,
+                              lround(point.y) - lround(from.y));
   setPoint(e, point);
   CGEventPostToPid(pid, e);
   CFRelease(e);
+}
+static void postScroll(pid_t pid, unsigned wid, CGRect r, CGPoint point,
+                       int delta) {
+  void (*setPoint)(CGEventRef, CGPoint) =
+      dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+  check(setPoint != NULL, @"Targeted coordinates unsupported");
+  CGEventRef e = CGEventCreateScrollWheelEvent2(NULL, kCGScrollEventUnitPixel,
+                                                1, -delta, 0, 0);
+  // Undocumented window number field. Mouse events get it from NSEvent. A scroll
+  // event without it never reaches an app in the background.
+  CGEventSetIntegerValueField(e, 51, wid);
+  CGEventSetLocation(e,
+                     CGPointMake(r.origin.x + point.x, r.origin.y + point.y));
+  CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer, wid);
+  CGEventSetIntegerValueField(
+      e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
+  setPoint(e, point);
+  CGEventPostToPid(pid, e);
+  CFRelease(e);
+}
+static void postKey(pid_t pid, CGKeyCode code, NSString *text) {
+  for (int down = 1; down >= 0; down--) {
+    CGEventRef e = CGEventCreateKeyboardEvent(NULL, code, down);
+    CGEventSetFlags(e, 0);
+    if (text) {
+      unichar c[20];
+      [text getCharacters:c range:NSMakeRange(0, text.length)];
+      CGEventKeyboardSetUnicodeString(e, text.length, c);
+    }
+    CGEventPostToPid(pid, e);
+    CFRelease(e);
+    usleep(12000);
+  }
 }
 // Until its window is clicked once, an app that was never in front can keep
 // document commands disabled. A title bar click is not enough for Cubase, so
@@ -340,9 +439,9 @@ static void focusEdge(pid_t pid, unsigned wid) {
   check(r.size.width > 200, @"Window frame unavailable");
   CGPoint point = {r.size.width / 3, 35};
   guard(pid);
-  postMouse(pid, wid, r, point, 1, NO);
+  postMouse(pid, wid, r, point, point, 1, NO, 1);
   usleep(30000);
-  postMouse(pid, wid, r, point, 2, NO);
+  postMouse(pid, wid, r, point, point, 2, NO, 1);
   usleep(900000);
 }
 static id menuItem(id menu, NSString *title) {
@@ -526,7 +625,7 @@ static void operate(NSDictionary *q) {
       [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
   if (q[@"nativePath"])
     check([app.bundleURL.path.stringByResolvingSymlinksInPath
-              isEqual:q[@"nativePath"]] &&
+              isEqual:[q[@"nativePath"] stringByResolvingSymlinksInPath]] &&
               fabs(app.launchDate.timeIntervalSince1970 -
                    [q[@"birth"] doubleValue]) < 0.001,
           @"App identity changed");
@@ -561,9 +660,41 @@ static void operate(NSDictionary *q) {
       emit(@{});
       return;
     }
-    target = frontWindow(ax, pid);
+    if ([op isEqual:@"windows"]) {
+      NSMutableArray *list = [NSMutableArray array];
+      for (id w in allWindows(ax)) {
+        CGRect f = windowRect(windowID(w));
+        [list addObject:@{
+          @"window" : @(windowID(w)),
+          @"title" : attr(w, @"AXTitle") ?: @"",
+          @"width" : @(f.size.width),
+          @"height" : @(f.size.height)
+        }];
+      }
+      emit(@{@"windows" : list});
+      return;
+    }
+    if ([op isEqual:@"reveal"]) {
+      // Move every window over while the app is hidden, then show it.
+      NSArray *windows = attr(ax, @"AXWindows");
+      check(windows.count > 0, @"No app window yet");
+      CGPoint p = {b.origin.x + 10, b.origin.y + 32};
+      for (id w in windows) {
+        AXValueRef pos = AXValueCreate(kAXValueCGPointType, &p);
+        AXUIElementSetAttributeValue((__bridge AXUIElementRef)w,
+                                     kAXPositionAttribute, pos);
+        CFRelease(pos);
+      }
+      usleep(200000);
+      [app unhide];
+      emit(@{});
+      return;
+    }
+    unsigned pick = [q[@"pick"] unsignedIntValue];
+    target = pick ? pickedWindow(ax, pick) : frontWindow(ax, pid);
     wid = windowID(target);
-    check(wid, @"No app window yet");
+    check(wid, pick ? @"The selected window is closed. Call windows."
+                    : @"No app window yet");
     if ([q[@"follow"] boolValue])
       moved = bringIn(target, wid, pid, b, &r);
     else if ([op isEqual:@"peek"] || [op isEqual:@"menu"])
@@ -663,14 +794,40 @@ static void operate(NSDictionary *q) {
     guard(pid);
     check([app terminate], @"Quit request refused");
   }
+  if ([op isEqual:@"scroll"]) {
+    guard(pid);
+    postScroll(pid, wid, r,
+               CGPointMake([q[@"x"] doubleValue], [q[@"y"] doubleValue]),
+               [q[@"delta"] intValue]);
+  }
+  if ([op isEqual:@"type"] || [op isEqual:@"key"]) {
+    check(target != nil, @"Native apps only");
+    guard(pid);
+    check(![attr(attr(ax, @"AXFocusedUIElement"), @"AXSubrole")
+              isEqual:@"AXSecureTextField"],
+          @"Password fields are not allowed");
+    if (q[@"code"])
+      postKey(pid, [q[@"code"] intValue], nil);
+    NSString *text = q[@"text"];
+    for (NSUInteger i = 0; i < text.length;) {
+      NSRange c = [text rangeOfComposedCharacterSequenceAtIndex:i];
+      check(c.length <= 20, @"Unsupported character");
+      guard(pid);
+      postKey(pid, 0, [text substringWithRange:c]);
+      i = NSMaxRange(c);
+    }
+  }
   if ([op isEqual:@"drag"] || [op isEqual:@"click"]) {
     int steps = [op isEqual:@"drag"] ? 22 : 0;
+    int clicks = MAX(1, [q[@"count"] intValue]);
+    CGPoint before = {[q[@"x"] doubleValue], [q[@"y"] doubleValue]};
     double x = [q[@"x"] doubleValue], y = [q[@"y"] doubleValue];
     double dx = [q[@"toX"] doubleValue] - x, dy = [q[@"toY"] doubleValue] - y;
     BOOL command = [q[@"command"] boolValue];
     pid_t fg =
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-    for (int i = 0; i <= steps + 1; i++) {
+    for (int n = 0; n < clicks * (steps + 2); n++) {
+      int i = n % (steps + 2);
       guard(pid);
       area(did);
       check(
@@ -682,12 +839,18 @@ static void operate(NSDictionary *q) {
       check(point.x >= 0 && point.y >= 32 && point.x < r.size.width &&
                 point.y < r.size.height,
             @"Outside window content");
-      postMouse(pid, wid, r, point, i == 0 ? 1 : i == steps + 1 ? 2 : 6,
-                command);
+      postMouse(pid, wid, r, point, before,
+                i == 0           ? 1
+                : i == steps + 1 ? 2
+                                 : 6,
+                command, n / (steps + 2) + 1);
+      before = point;
       usleep(21500);
     }
     guard(pid);
   }
+  // Events still on their way are lost when this helper exits.
+  usleep(60000);
   emit(res);
 }
 int main(int argc, char **argv) {
@@ -711,7 +874,10 @@ int main(int argc, char **argv) {
                   .count > 0)
         });
       else if ([arg isEqual:@"display"])
-        display();
+        display(1280, 800);
+      else if ([arg isEqual:@"display-native"])
+        // Room for large plug-in windows, which cannot be resized.
+        display(1920, 1200);
       else
         operate([NSJSONSerialization
             JSONObjectWithData:[arg dataUsingEncoding:4]

@@ -1,6 +1,6 @@
 # GhostDesk
 
-Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 20 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
+Test a macOS app on a temporary virtual display while you work in another window. GhostDesk gives Codex and Claude Code the same 28 local MCP tools. Try selecting a sentence in TextEdit, pressing buttons in Calculator or editing a test video in ProductFilm.
 
 **Experimental macOS preview · MIT · [한국어 안내](README.ko.md)**
 
@@ -81,7 +81,7 @@ On our test Mac dragging from (11, 40) to (143, 40) selected 17 characters. Use 
 | --- | --- | --- |
 | iris, chrome | Headless page at 1280 × 800. Use snapshot before acting on a new document. | Scratch browser only. No personal session. Iris has a dedicated panel mode. |
 | textedit | Opens a generated text document in the system TextEdit app and targets the new window. | Refuses an existing TextEdit session. Command-drag works for background selection. |
-| native | Opens one explicitly configured local app. Uses accessibility button actions or targeted mouse events. | App data is shared. Follows the active window of a multi-window app, also behind a full-screen app. Apps can ignore input, activate or restore windows. |
+| native | Opens one explicitly configured local app hidden, moves its windows to a 1920 × 1200 virtual display and shows it there. Later windows are moved as they open. Takes clicks, drags, scrolling, text and keys. | App data is shared. Follows the active window of a multi-window app, also behind a full-screen app. Apps can ignore input, activate or restore windows. |
 | native_running | Borrows the configured app that is already open and in the background. status and menu leave its windows in place. snapshot moves only the active window. | App data is shared. stop puts moved windows back and never quits the app. A disabled menu command gets up to two clicks on the empty margin below the title bar. |
 | productfilm | Launches /Applications/ProductFilm.app with a temporary profile, mock keychain, background mode and a loopback debugging port. | Requires a build supporting these flags and the editor layout tested here. Scratch changes are discarded. |
 
@@ -107,15 +107,16 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 | compose | Scratch browser IME preedit. Pass empty text to cancel or use type to commit. |
 | iris_workspace | Use view home or overview for bundled scratch Iris surfaces. Return via select_tab. |
 | tabs, select_tab | List short titles, origins and IDs, then pass id. A link opening a child tab leaves the original selected. |
-| key | Browser only. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |
+| key | Browser or native. key is Enter, Escape, Tab, Backspace, ArrowUp or ArrowDown. |
+| windows, select_window | Native only. List windows with IDs, floating plug-in windows included, then pass window. 0 follows the active window again. |
 | press | label of one native button |
 | menu | Native only. path of one menu bar command, such as `File > Export > Selected Tracks...` |
 | save_as | Native only. path of a new file for an open macOS save panel in column view. Hidden folders are not reachable. Never overwrites |
-| click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. Desktop targets exclude the top 32 points. Browser coordinates start at (0, 0) in the viewport. |
-| type, scroll | Browser or ProductFilm text, or x, y and delta (positive down) |
+| click, drag | x, y in window points from top left. Drag adds toX, toY. Optional native command modifier. click takes count 2 for a native double-click. Desktop targets exclude the top 32 points. Browser coordinates start at (0, 0) in the viewport. |
+| type, scroll | Browser, ProductFilm or native text (native password fields are refused), or x, y and delta (positive down) |
 | drop, choose | ProductFilm x, y and file basename. choose intercepts an HTML file request. |
 
-**Check the result.** A delivery acknowledgement cannot prove a visible change. Native Open/Save dialogs, general keyboard simulation, simultaneous users and multiple virtual displays are outside this preview.
+**Check the result.** A delivery acknowledgement cannot prove a visible change. Native Open/Save dialogs, keyboard shortcuts with modifiers, simultaneous users and multiple virtual displays are outside this preview.
 
 ## Safety and cleanup
 
@@ -131,6 +132,7 @@ For Calculator try press on “7” and “8”, then snapshot. For ProductFilm 
 node tests/browser.mjs iris                # local tabs and input
 node tests/browser.mjs chrome --public     # also visit Python documentation
 node tests/smoke.mjs                       # protocol and rejection checks
+node tests/native.mjs                      # native input, no config needed
 node tests/smoke.mjs textedit              # real GUI
 node tests/smoke.mjs native                # configure Calculator first
 GHOSTDESK_FIXTURES=/path/to/media node tests/smoke.mjs productfilm

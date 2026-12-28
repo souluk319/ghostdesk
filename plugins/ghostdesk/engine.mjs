@@ -26,6 +26,15 @@ const run = (cmd, args) =>
 		maxBuffer: 12 << 20,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
+// macOS virtual key codes
+const keys = {
+	Enter: 36,
+	Tab: 48,
+	Escape: 53,
+	Backspace: 51,
+	ArrowDown: 125,
+	ArrowUp: 126,
+};
 let dir, helper, session, webSession;
 function mac(arg) {
 	if (process.platform !== "darwin") throw Error("macOS required");
@@ -48,9 +57,9 @@ function mac(arg) {
 		run(helper, [typeof arg === "string" ? arg : JSON.stringify(arg)]),
 	);
 }
-function display() {
+function display(kind) {
 	return new Promise((resolve, reject) => {
-		const child = spawn(helper, ["display"], {
+		const child = spawn(helper, [kind], {
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 		session.display = child;
@@ -88,6 +97,7 @@ function info(op = "status", args = {}) {
 		display: s.screen.id,
 		pid: s.pid,
 		window: s.window,
+		pick: s.pick,
 		document: s.document,
 		nativePath: s.nativePath,
 		birth: s.birth,
@@ -154,7 +164,9 @@ async function start(target) {
 		moved: [],
 	});
 	try {
-		s.screen = await display();
+		s.screen = await display(
+			target.startsWith("native") ? "display-native" : "display",
+		);
 		if (target === "native" || target === "native_running") {
 			const path = config().nativeApp;
 			if (!path?.startsWith("/") || !path.endsWith(".app"))
@@ -169,8 +181,10 @@ async function start(target) {
 			// Large apps such as Cubase need about 20 seconds for a first window.
 			await retry(() => {
 				if (!running(s.pid)) throw Error("App closed while starting");
+				info("reveal");
 				return follow();
 			}, 160);
+			s.display.stdin.write(s.pid + "\n");
 		} else if (target === "textedit") {
 			s.document = "GhostDesk-" + randomUUID();
 			const path = join(s.root, s.document + ".txt");
@@ -516,7 +530,6 @@ export async function execute(op, args) {
 			"new_tab",
 			"tabs",
 			"select_tab",
-			"key",
 			"iris_read",
 			"iris_click",
 			"iris_panel", "iris_workspace", "compose", "select_option", "list_options",
@@ -524,6 +537,15 @@ export async function execute(op, args) {
 	)
 		throw Error("Start iris or chrome first");
 	const native = !!session?.nativePath;
+	if (["windows", "select_window", "key"].includes(op) && !native)
+		throw Error("Start a native app first");
+	if (op === "windows") return info(op);
+	if (op === "select_window") {
+		if (args.window && !info("windows").windows.some((w) => w.window === args.window))
+			throw Error("Unknown window. Call windows.");
+		session.pick = args.window || undefined;
+		return { selected: args.window || "active", next: "Take a snapshot." };
+	}
 	const state =
 		session?.attached && op === "status"
 			? peek()
@@ -570,8 +592,11 @@ export async function execute(op, args) {
 			size = now;
 		}
 		throw Error("No finished file appeared. Take a snapshot before retrying.");
-	} else if (["drag", "click", "press"].includes(op) || (native && op === "menu")) {
-		const sent = info(op, args);
+	} else if (
+		["drag", "click", "press"].includes(op) ||
+		(native && ["menu", "type", "key", "scroll"].includes(op))
+	) {
+		const sent = info(op, op === "key" ? { code: keys[args.key] } : args);
 		// The action itself may open or close a window. Report it, and let the
 		// next snapshot choose the new one.
 		if (native)
