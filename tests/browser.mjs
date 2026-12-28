@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 const target = process.argv[2];
@@ -90,7 +90,7 @@ const shot = () => call("snapshot");
 try {
 	assert.equal(
 		JSON.parse((await lines.next()).value).result.serverInfo.version,
-		"0.3.0",
+		JSON.parse(readFileSync("plugins/ghostdesk/.claude-plugin/plugin.json", "utf8")).version,
 	);
 	const doctor = await call("doctor");
 	assert(doctor.browsers[target]);
