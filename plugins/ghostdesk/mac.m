@@ -963,6 +963,9 @@ static void operate(NSDictionary *q) {
     : NSObject <NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate,
                 SCStreamOutput>
 @property unsigned did;
+// The display without its menu bar, which shows some other app's name because
+// the tested app is never made active.
+@property CGRect region;
 @property pid_t pid;
 @property unsigned pick;
 @property NSWindow *window;
@@ -998,7 +1001,7 @@ static void operate(NSDictionary *q) {
 // Where the event is on the virtual display.
 - (CGPoint)place:(NSEvent *)e {
   NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-  CGRect b = CGDisplayBounds(self.viewer.did), pic = self.viewer.picture;
+  CGRect b = self.viewer.region, pic = self.viewer.picture;
   double k = b.size.width / pic.size.width;
   return CGPointMake(b.origin.x + (p.x - pic.origin.x) * k,
                      CGRectGetMaxY(b) - (p.y - pic.origin.y) * k);
@@ -1006,7 +1009,7 @@ static void operate(NSDictionary *q) {
 // Pick the app's window under the point: open menus, undrawn panels, the rest.
 - (BOOL)aim:(CGPoint)p {
   Viewer *v = self.viewer;
-  if (!v.pid || !CGRectContainsPoint(CGDisplayBounds(v.did), p))
+  if (!v.pid || !CGRectContainsPoint(v.region, p))
     return NO;
   NSMutableArray *menus = [NSMutableArray array], *rest = [NSMutableArray array];
   for (NSDictionary *i in CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -1206,14 +1209,14 @@ static NSString *plain(id s) {
 }
 // Where the display is drawn. The rest of the window is black, as in full screen.
 - (CGRect)picture {
-  CGSize b = CGDisplayBounds(self.did).size, v = self.screen.bounds.size;
+  CGSize b = self.region.size, v = self.screen.bounds.size;
   double k = MIN(v.width / b.width, v.height / b.height);
   CGSize s = {b.width * k, b.height * k};
   return CGRectMake((v.width - s.width) / 2, (v.height - s.height) / 2, s.width,
                     s.height);
 }
 - (CGRect)shown:(CGRect)f {
-  CGRect b = CGDisplayBounds(self.did);
+  CGRect b = self.region;
   if (!CGRectIntersectsRect(b, f))
     f.origin = CGPointMake(b.origin.x + 10, b.origin.y + 32);
   return f;
@@ -1341,7 +1344,7 @@ static NSString *plain(id s) {
                                }];
 }
 - (void)showPanels:(SCShareableContent *)all {
-  CGRect b = CGDisplayBounds(self.did);
+  CGRect b = self.region;
   [self findOpenPanels];
   NSArray *open = self.open;
   NSMutableSet *shown = [NSMutableSet set];
@@ -1391,7 +1394,14 @@ static NSString *plain(id s) {
   }];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
-  CGRect b = CGDisplayBounds(self.did);
+  CGRect whole = CGDisplayBounds(self.did);
+  double bar = 0;
+  for (NSScreen *s in NSScreen.screens)
+    if ([s.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == self.did)
+      bar = NSMaxY(s.frame) - NSMaxY(s.visibleFrame);
+  self.region = CGRectMake(whole.origin.x, whole.origin.y + bar,
+                           whole.size.width, whole.size.height - bar);
+  CGRect b = self.region;
   NSRect area = NSScreen.screens[0].visibleFrame;
   double width = MIN(960, area.size.width * 0.6),
          height = width * b.size.height / b.size.width;
@@ -1427,14 +1437,26 @@ static NSString *plain(id s) {
       if (d.displayID == self.did)
         display = d;
     check(display != nil, @"Virtual display missing");
+    // Another app can leave a window here. Helpers of the tested app, such as the
+    // save panel, are not regular apps and stay visible.
+    NSMutableArray *others = [NSMutableArray array];
+    for (SCRunningApplication *a in all.applications) {
+      NSRunningApplication *r = [NSRunningApplication
+          runningApplicationWithProcessIdentifier:a.processID];
+      if (self.pid && a.processID != self.pid && r &&
+          r.activationPolicy == NSApplicationActivationPolicyRegular)
+        [others addObject:a];
+    }
     SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-    cfg.width = display.width;
-    cfg.height = display.height;
+    cfg.sourceRect = CGRectOffset(b, -whole.origin.x, -whole.origin.y);
+    cfg.width = b.size.width;
+    cfg.height = b.size.height;
     cfg.minimumFrameInterval = CMTimeMake(1, 30);
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     self.stream = [[SCStream alloc]
         initWithFilter:[[SCContentFilter alloc] initWithDisplay:display
-                                               excludingWindows:@[]]
+                                          excludingApplications:others
+                                               exceptingWindows:@[]]
          configuration:cfg
               delegate:nil];
     [self.stream addStreamOutput:self
