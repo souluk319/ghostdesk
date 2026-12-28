@@ -623,6 +623,9 @@ export async function execute(op, args) {
 			String(state.window),
 			file,
 		]);
+		// The display is Retina. A picture in points keeps its positions valid for click.
+		if (state.width && state.height)
+			run("/usr/bin/sips", ["-z", String(state.height), String(state.width), file]);
 		info();
 		// Three quiet seconds mean the user is done.
 		if (session.userAt && Date.now() - session.userAt < 3000) state.userActive = true;

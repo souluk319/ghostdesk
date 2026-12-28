@@ -29,6 +29,8 @@ async function call(name, args = {}, fail = false) {
 	if (name === "snapshot") {
 		const img = Buffer.from(r.content[1].data, "base64");
 		assert.equal(img.toString("ascii", 1, 4), "PNG");
+		assert.equal(img.readUInt32BE(16), JSON.parse(msg).width);
+		assert.equal(img.readUInt32BE(20), JSON.parse(msg).height);
 		if (process.env.GHOSTDESK_SHOTS)
 			writeFileSync(join(process.env.GHOSTDESK_SHOTS, id + ".png"), img);
 	}

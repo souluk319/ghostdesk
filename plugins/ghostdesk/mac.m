@@ -87,9 +87,9 @@ static void display(unsigned width, unsigned height) {
     @"vendorID" : @1234,
     @"productID" : @9812,
     // macOS remembers the mode per serial number.
-    @"serialNum" : @(992134 + width - 1280),
-    @"maxPixelsWide" : @(width),
-    @"maxPixelsHigh" : @(height),
+    @"serialNum" : @(993134 + width - 1280),
+    @"maxPixelsWide" : @(width * 2),
+    @"maxPixelsHigh" : @(height * 2),
     @"sizeInMillimeters" : [NSValue valueWithSize:NSMakeSize(width / 4, height / 4)]
   }];
   __attribute__((objc_precise_lifetime)) id disp =
@@ -100,6 +100,9 @@ static void display(unsigned width, unsigned height) {
                                height:height
                           refreshRate:60] ]
              forKey:@"modes"];
+  // Retina like the Mac's own screen. Some apps keep the scale of the screen a
+  // window opened on and would draw twice too large on a 1x display.
+  [setting setValue:@1 forKey:@"hiDPI"];
   check([disp applySettings:setting], @"Cannot create display");
   [[NSRunLoop currentRunLoop]
       runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1]];

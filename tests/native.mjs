@@ -50,6 +50,11 @@ async function call(name, args = {}, fail = false) {
 	if (process.env.GHOSTDESK_SHOTS && result.content[1])
 		writeFileSync(join(process.env.GHOSTDESK_SHOTS, `native-${id}.png`), Buffer.from(result.content[1].data, "base64"));
 	if (fail !== null) assert.equal(!!result.isError, fail, msg);
+	if (name === "snapshot" && !result.isError) {
+		// A picture position is a click position only if the picture is in points.
+		const png = Buffer.from(result.content[1].data, "base64"), { width, height } = JSON.parse(msg);
+		assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [width, height]);
+	}
 	return result.isError ? {} : JSON.parse(msg);
 }
 const log = () => readFileSync(app + ".log", "utf8");
